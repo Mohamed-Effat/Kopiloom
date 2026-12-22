@@ -69,10 +69,10 @@ sealed class PipeServer(JobManager manager, Action requestExit)
             case GetErrorsRequest errors:
                 return new ErrorsResponse(manager.Errors(errors.JobId));
             case PauseRequest pause:
-                manager.Pause(pause.JobId);
+                manager.Pause(pause.JobId, pause.InterruptedOnly);
                 return new OkResponse();
             case ResumeRequest resume:
-                manager.Resume(resume.JobId);
+                manager.Resume(resume.JobId, resume.InterruptedOnly);
                 return new OkResponse();
             case CancelRequest cancel:
                 manager.Cancel(cancel.JobId);

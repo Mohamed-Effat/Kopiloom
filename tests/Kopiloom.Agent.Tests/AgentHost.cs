@@ -27,9 +27,10 @@ public sealed class AgentHost : IDisposable
         }
     }
 
-    public void Start()
+    /// <param name="logon">Starts the agent as at logon, so it waits 10 seconds before resuming jobs.</param>
+    public void Start(bool logon = false)
     {
-        var info = new ProcessStartInfo(ExePath, "--no-tray") { UseShellExecute = false, CreateNoWindow = true };
+        var info = new ProcessStartInfo(ExePath, logon ? "--no-tray --logon" : "--no-tray") { UseShellExecute = false, CreateNoWindow = true };
         info.Environment["KOPILOOM_PIPE"] = PipeName;
         info.Environment["KOPILOOM_JOURNAL"] = journalPath;
         info.Environment["KOPILOOM_TEST_NO_RENAME"] = "1";

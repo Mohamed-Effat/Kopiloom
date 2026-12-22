@@ -43,7 +43,7 @@ The main plan is [2026-12-22-kopiloom-app.md](2026-12-22-kopiloom-app.md); this 
 - **Starting up.** Jobs left `Active` (running when the agent stopped, crashed or the PC shut down) are
   queued again. `Paused` jobs stay paused; the user paused them. A job paused because the disk was full
   stays paused until the user resumes it.
-- **Logon.** `kopiloom autostart on` adds `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Kopiloom`
+- **Logon.** `kopi autostart on` adds `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Kopiloom`
   pointing at `Kopiloom.Agent.exe --logon`; `off` removes it. Milestone 6's installer calls the same
   code. With `--logon`, the agent waits 10 seconds before resuming, so the network has time to come up and
   the user can exit from the tray first. The small window's "Resuming in 10 s" with Cancel arrives with

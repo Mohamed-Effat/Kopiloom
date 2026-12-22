@@ -4,7 +4,7 @@ using System.Globalization;
 const string Usage = """
     Times one copy of a folder tree and checks that the copy has the same files and bytes as the source.
 
-      kopiloom-bench --source <folder> --dest <folder> [--tool robocopy|kopiloom] [--threads 16] [--kopiloom <kopiloom.exe>]
+      kopiloom-bench --source <folder> --dest <folder> [--tool robocopy|kopiloom] [--threads 16] [--kopiloom <kopi.exe>]
 
     Each run copies into a new folder under --dest named bench-<tool>-<time> and appends a line to
     <dest>\bench-results.csv. Nothing is deleted.
@@ -63,8 +63,8 @@ if (tool == "robocopy")
 }
 else
 {
-    // kopiloom copy places the source folder inside the destination, as Explorer does.
-    start.FileName = options.GetValueOrDefault("kopiloom", "kopiloom.exe");
+    // kopi copy places the source folder inside the destination, as Explorer does.
+    start.FileName = options.GetValueOrDefault("kopiloom", "kopi.exe");
     foreach (string a in new[] { "copy", source, runDir, "--workers", threads.ToString(CultureInfo.InvariantCulture), "--wait" })
         start.ArgumentList.Add(a);
     output = Path.Combine(runDir, Path.GetFileName(source));

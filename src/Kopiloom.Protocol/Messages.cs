@@ -54,16 +54,19 @@ public sealed record ListJobsRequest : Request;
 
 public sealed record GetErrorsRequest(long JobId) : Request;
 
-public sealed record PauseRequest(long? JobId) : Request;
+/// <param name="JobId">One job, or every job when null.</param>
+/// <param name="InterruptedOnly">With no job id, only the jobs that were interrupted and have not resumed yet.</param>
+public sealed record PauseRequest(long? JobId, bool InterruptedOnly = false) : Request;
 
-public sealed record ResumeRequest(long? JobId) : Request;
+/// <inheritdoc cref="PauseRequest"/>
+public sealed record ResumeRequest(long? JobId, bool InterruptedOnly = false) : Request;
 
 public sealed record CancelRequest(long JobId) : Request;
 
 public sealed record RetryRequest(long JobId, JobConflict? Conflict = null) : Request;
 
 /// <summary>Asks for <see cref="SnapshotEvent"/>s four times a second, for one job or, with no id, every
-/// job that is not finished.</summary>
+/// job that is not finished or finished in the last minute.</summary>
 public sealed record WatchRequest(long? JobId) : Request;
 
 /// <summary>Pauses every job and stops the agent.</summary>

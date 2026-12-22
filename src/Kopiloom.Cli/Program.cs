@@ -10,17 +10,17 @@ static class Program
     const string Usage = """
         Kopiloom: copy and move files and folders, resuming after interruptions.
 
-          kopiloom copy <source>... <destination> [options]   Copy into the destination folder
-          kopiloom move <source>... <destination> [options]   Move into the destination folder
-          kopiloom jobs                                        List jobs
-          kopiloom watch <job>                                 Show a job's progress
-          kopiloom pause <job|all>                             Pause a job, or every job
-          kopiloom resume <job|all>                            Continue a paused or interrupted job
-          kopiloom cancel <job>                                Stop a job; finished files stay
-          kopiloom retry <job> [--conflict <policy>]           Try a job's failed files again
-          kopiloom errors <job>                                List a job's failed files
-          kopiloom autostart on|off                            Start Kopiloom at logon, resuming jobs
-          kopiloom agent stop                                  Pause every job and stop the agent
+          kopi copy <source>... <destination> [options]   Copy into the destination folder
+          kopi move <source>... <destination> [options]   Move into the destination folder
+          kopi jobs                                        List jobs
+          kopi watch <job>                                 Show a job's progress
+          kopi pause <job|all>                             Pause a job, or every job
+          kopi resume <job|all>                            Continue a paused or interrupted job
+          kopi cancel <job>                                Stop a job; finished files stay
+          kopi retry <job> [--conflict <policy>]           Try a job's failed files again
+          kopi errors <job>                                List a job's failed files
+          kopi autostart on|off                            Start Kopiloom at logon, resuming jobs
+          kopi agent stop                                  Pause every job and stop the agent
 
         Options for copy and move:
           --workers <n>        Files copied at once (default 8 from a network share, 4 otherwise)
@@ -47,12 +47,12 @@ static class Program
         catch (UsageException e)
         {
             Console.Error.WriteLine(e.Message);
-            Console.Error.WriteLine("Run \"kopiloom help\" for the options.");
+            Console.Error.WriteLine("Run \"kopi help\" for the options.");
             return (int)Exit.Usage;
         }
         catch (Exception e) when (e is AgentException or IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException)
         {
-            Console.Error.WriteLine($"kopiloom: {e.Message}");
+            Console.Error.WriteLine($"kopi: {e.Message}");
             return (int)Exit.Failed;
         }
     }
@@ -148,7 +148,7 @@ static class Program
 
     static long JobId(string[] args) =>
         args.Length > 0 && long.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out long id)
-            ? id : throw new UsageException("Give the job number, as \"kopiloom jobs\" lists it.");
+            ? id : throw new UsageException("Give the job number, as \"kopi jobs\" lists it.");
 
     static long? JobIdOrAll(string[] args) =>
         args.Length > 0 && args[0].Equals("all", StringComparison.OrdinalIgnoreCase) ? null : JobId(args);
@@ -203,14 +203,14 @@ static class Program
             Console.WriteLine(item.Path);
             Console.WriteLine($"    {item.Error}");
         }
-        Console.WriteLine($"{items.Count:N0} failed item(s).{(items.Count > 0 ? $" Try them again with: kopiloom retry {id}" : "")}");
+        Console.WriteLine($"{items.Count:N0} failed item(s).{(items.Count > 0 ? $" Try them again with: kopi retry {id}" : "")}");
         return Exit.Done;
     }
 
     static Exit Autostart(string[] args)
     {
         bool? on = args.Length > 0 ? args[0].ToLowerInvariant() switch { "on" => true, "off" => false, _ => null } : null;
-        if (on is null) throw new UsageException("Use \"kopiloom autostart on\" or \"kopiloom autostart off\".");
+        if (on is null) throw new UsageException("Use \"kopi autostart on\" or \"kopi autostart off\".");
         AgentProcess.SetAutostart(on.Value);
         Console.WriteLine(on.Value ? $"Kopiloom starts at logon and resumes unfinished jobs ({AgentProcess.ExePath})." : "Kopiloom no longer starts at logon.");
         return Exit.Done;
@@ -277,7 +277,7 @@ static class Program
                 if (first == stopped.Task) return Outcome(await stopped.Task);
                 if (first == detached.Task)
                 {
-                    Console.WriteLine($"Job {id} keeps running in the background. Follow it with \"kopiloom watch {id}\", pause it with \"kopiloom pause {id}\".");
+                    Console.WriteLine($"Job {id} keeps running in the background. Follow it with \"kopi watch {id}\", pause it with \"kopi pause {id}\".");
                     return Exit.StillRunning;
                 }
                 if (first == client.Disconnected)
@@ -301,16 +301,16 @@ static class Program
                 Console.WriteLine($"Done: {s.DoneFiles:N0} files, {ProgressDisplay.Size(s.DoneBytes)}{(s.SkippedFiles > 0 ? $" ({s.SkippedFiles:N0} already there)" : "")}.");
                 return Exit.Done;
             case JobStatus.DoneWithErrors:
-                Console.WriteLine($"Done with errors: {s.FailedItems:N0} item(s) failed. See them with: kopiloom errors {s.Id}");
+                Console.WriteLine($"Done with errors: {s.FailedItems:N0} item(s) failed. See them with: kopi errors {s.Id}");
                 return Exit.DoneWithErrors;
             case JobStatus.Cancelled:
                 Console.WriteLine("Cancelled. Files already finished stay at the destination.");
                 return Exit.Paused;
             case JobStatus.PausedDiskFull:
-                Console.WriteLine($"Paused: the destination disk is full. About {ProgressDisplay.Size(s.DiskFullNeeds ?? 0)} more is needed. Free some space, then run: kopiloom resume {s.Id}");
+                Console.WriteLine($"Paused: the destination disk is full. About {ProgressDisplay.Size(s.DiskFullNeeds ?? 0)} more is needed. Free some space, then run: kopi resume {s.Id}");
                 return Exit.DiskFull;
             default:
-                Console.WriteLine(s.Error is null ? $"Paused. Continue with: kopiloom resume {s.Id}" : $"Stopped: {s.Error}");
+                Console.WriteLine(s.Error is null ? $"Paused. Continue with: kopi resume {s.Id}" : $"Stopped: {s.Error}");
                 return s.Error is null ? Exit.Paused : Exit.Failed;
         }
     }

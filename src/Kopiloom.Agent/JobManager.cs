@@ -29,6 +29,7 @@ sealed class JobManager : IDisposable
     readonly List<long> queued = [];
     readonly Dictionary<long, string> errors = [];
     readonly Dictionary<long, JobProgress> idleProgress = [];
+    readonly Dictionary<long, DateTime> finishedAt = [];
     readonly Timer speedTimer;
 
     public JobManager(Journal journal, KeepAwake keepAwake, EngineSettings settings)
@@ -88,27 +89,40 @@ sealed class JobManager : IDisposable
         return new StartJobResponse(id, continued);
     }
 
-    public void Pause(long? id)
+    /// <param name="interruptedOnly">With no id, only jobs left running by the last stop that have not resumed yet.</param>
+    public void Pause(long? id, bool interruptedOnly = false)
     {
         lock (sync)
         {
-            foreach (var r in running.Values.Where(r => id is null || r.Job.Id == id))
+            if (!(id is null && interruptedOnly))
             {
-                r.Reason = StopReason.Pause;
-                r.Stop.Cancel();
+                foreach (var r in running.Values.Where(r => id is null || r.Job.Id == id))
+                {
+                    r.Reason = StopReason.Pause;
+                    r.Stop.Cancel();
+                }
+                foreach (long q in queued.Where(q => id is null || q == id).ToList())
+                {
+                    queued.Remove(q);
+                    journal.SetJobState(q, JobState.Paused);
+                    idleProgress.Remove(q);
+                }
             }
-            foreach (long q in queued.Where(q => id is null || q == id).ToList())
+            foreach (var job in journal.ListJobs().Where(j => j.State == JobState.Active && (id is null || j.Id == id)
+                                                               && !running.ContainsKey(j.Id) && !queued.Contains(j.Id)))
             {
-                queued.Remove(q);
-                journal.SetJobState(q, JobState.Paused);
-                idleProgress.Remove(q);
+                journal.SetJobState(job.Id, JobState.Paused);
+                idleProgress.Remove(job.Id);
+                Log.Write($"Job {job.Id}: interrupted job paused by the user.");
             }
         }
     }
 
-    public void Resume(long? id)
+    /// <inheritdoc cref="Pause"/>
+    public void Resume(long? id, bool interruptedOnly = false)
     {
-        var ids = id is { } one ? [one] : journal.ListJobs().Where(j => j.IsUnfinished).Select(j => j.Id).ToList();
+        var ids = id is { } one ? [one]
+            : journal.ListJobs().Where(j => interruptedOnly ? j.State == JobState.Active : j.IsUnfinished).Select(j => j.Id).ToList();
         foreach (long job in ids)
         {
             var record = journal.GetJob(job) ?? throw new ArgumentException($"There is no job {job}.");
@@ -133,6 +147,7 @@ sealed class JobManager : IDisposable
         var job = journal.GetJob(id) ?? throw new ArgumentException($"There is no job {id}.");
         if (!job.IsUnfinished) throw new InvalidOperationException($"Job {id} is already finished.");
         JobRunner.Cancel(journal, id);
+        lock (sync) finishedAt[id] = DateTime.UtcNow;
         Log.Write($"Job {id}: cancelled.");
     }
 
@@ -249,6 +264,7 @@ sealed class JobManager : IDisposable
         {
             running.Remove(id);
             idleProgress.Remove(id);
+            if (r.Reason == StopReason.Cancel || state is JobState.Done or JobState.DoneWithErrors) finishedAt[id] = DateTime.UtcNow;
         }
         r.Runner.Dispose();
         r.Stop.Dispose();
@@ -282,6 +298,11 @@ sealed class JobManager : IDisposable
         Schedule();
     }
 
+    bool RecentlyFinishedLocked(long id) =>
+        finishedAt.TryGetValue(id, out var at) && DateTime.UtcNow - at < TimeSpan.FromMinutes(1);
+
+    public bool HasInterrupted => journal.ListJobs().Any(j => j.State == JobState.Active);
+
     public List<FailedItem> Errors(long id) => Snapshots.Errors(journal, id);
 
     public List<JobInfo> List()
@@ -302,7 +323,7 @@ sealed class JobManager : IDisposable
         {
             var jobs = id is { } one
                 ? journal.GetJob(one) is { } found ? [found] : []
-                : journal.ListJobs().Where(j => j.IsUnfinished || running.ContainsKey(j.Id)).ToList();
+                : journal.ListJobs().Where(j => j.IsUnfinished || running.ContainsKey(j.Id) || RecentlyFinishedLocked(j.Id)).ToList();
             var list = new List<JobSnapshot>(jobs.Count);
             foreach (var job in jobs)
             {

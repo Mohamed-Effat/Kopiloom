@@ -96,6 +96,9 @@ sealed unsafe partial class TrayWindow
     [LibraryImport("user32.dll", EntryPoint = "LoadIconW")]
     private static partial nint LoadIcon(nint instance, nint name);
 
+    [LibraryImport("shell32.dll", EntryPoint = "ExtractIconExW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial uint ExtractIconEx(string file, int index, nint* large, nint* small, uint count);
+
     [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW")]
     private static partial nint GetModuleHandle(nint name);
 
@@ -159,8 +162,10 @@ sealed unsafe partial class TrayWindow
             RegisterClassEx(&wc);
         }
         hwnd = CreateWindowEx(0, "KopiloomAgentTray", "Kopiloom agent", 0, 0, 0, 0, 0, 0, 0, module, 0);
+        nint small = 0;
+        if (Environment.ProcessPath is { } exe) ExtractIconEx(exe, 0, null, &small, 1);
         const nint IDI_APPLICATION = 32512;
-        icon = LoadIcon(module, IDI_APPLICATION) is var own && own != 0 ? own : LoadIcon(0, IDI_APPLICATION);
+        icon = small != 0 ? small : LoadIcon(0, IDI_APPLICATION);
         AddIcon();
         SetTimer(hwnd, 1, 1000, 0);
 

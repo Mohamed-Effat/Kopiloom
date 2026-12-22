@@ -32,7 +32,12 @@ static class Program
             {
                 try
                 {
-                    if (logon) await Task.Delay(TimeSpan.FromSeconds(10), exit.Token).ConfigureAwait(false);
+                    if (logon && manager.HasInterrupted)
+                    {
+                        var resumeAt = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                        ShowCountdown(resumeAt);
+                        await Task.Delay(resumeAt - DateTime.UtcNow, exit.Token).ConfigureAwait(false);
+                    }
                     manager.ResumeInterrupted();
                 }
                 catch (OperationCanceledException) { }
@@ -51,6 +56,22 @@ static class Program
         {
             Log.Write($"Agent failed: {e}");
             return 1;
+        }
+    }
+
+    /// <summary>Starts the app's "Resuming in 10 s" card; the agent resumes the jobs itself at that time
+    /// whether or not the app starts.</summary>
+    static void ShowCountdown(DateTime resumeAtUtc)
+    {
+        string app = Path.Combine(AppContext.BaseDirectory, "Kopiloom.exe");
+        if (!File.Exists(app)) return;
+        try
+        {
+            using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app, $"--resume-at {resumeAtUtc.Ticks}") { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Log.Write($"Could not start the app for the resume countdown: {e.Message}");
         }
     }
 }

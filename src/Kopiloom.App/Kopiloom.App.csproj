@@ -16,6 +16,10 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <ApplicationManifest>..\app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\Assets\Kopiloom.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Program.Main hands a second launch to the first instance before WinUI starts. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,5 +29,16 @@
   <ItemGroup>
     <ProjectReference Include="..\Kopiloom.Protocol\Kopiloom.Protocol.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\Assets\Kopiloom.ico" Link="Assets\Kopiloom.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Assets\Kopiloom.png" Link="Assets\Kopiloom.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The Windows App SDK self-contained targets copy ONNX Runtime and DirectML (about 40 MB)
+       from its ML package; they load only when the Windows ML APIs are used. -->
+  <Target Name="RemoveUnusedMachineLearningFiles" AfterTargets="Publish">
+    <Delete Files="$(PublishDir)onnxruntime.dll;$(PublishDir)onnxruntime_providers_shared.dll;$(PublishDir)DirectML.dll" />
+  </Target>
 
 </Project>

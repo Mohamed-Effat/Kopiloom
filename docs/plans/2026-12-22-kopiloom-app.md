@@ -24,7 +24,7 @@ benchmarks in [Performance targets](#performance-targets).
 | Part | Technology | Why |
 |---|---|---|
 | Copy engine | C# on .NET 10, calling Win32 directly (`LibraryImport`) | Copy speed is limited by the disks and the network, not the language. Direct Win32 calls give unbuffered and overlapped I/O, and pooled aligned buffers keep the hot path free of allocations. |
-| Background agent and `kopiloom.exe` CLI | .NET 10 compiled with NativeAOT | Starts in tens of milliseconds and uses little memory. Explorer starts the CLI on every right-click action. |
+| Background agent and `kopi.exe` CLI | .NET 10 compiled with NativeAOT | Starts in tens of milliseconds and uses little memory. Explorer starts the CLI on every right-click action. |
 | Journal | SQLite (`Microsoft.Data.Sqlite`) in WAL mode | Crash-safe transactions without writing our own log format. Batched commits easily keep up with hundreds of thousands of files. |
 | UI | WinUI 3, unpackaged and self-contained, same setup as Co-op Warrior | Modern Fluent look (Mica, light and dark) and a stack that is already known to work. It runs in its own process, so a busy window can never slow a copy. |
 | Installer and updates | Velopack 1.2.x with `GithubSource`, same as Co-op Warrior | One per-user Setup.exe with no admin prompt, and small delta updates. |
@@ -40,7 +40,7 @@ language and a foreign-function layer without measurably speeding up work that w
 ### Processes
 
 ```
-Explorer right-click ──► kopiloom.exe (CLI, NativeAOT) ──┐
+Explorer right-click ──► kopi.exe (CLI, NativeAOT) ──┐
                                                       │  named pipe (\\.\pipe\Kopiloom-<user SID>)
 Kopiloom.App (WinUI 3: small window, dashboard) ◄────────┤
                                                       ▼
@@ -54,7 +54,7 @@ Kopiloom.App (WinUI 3: small window, dashboard) ◄────────┤
   install.
 - **The UI is a client.** Closing or crashing it does not affect a running job. It starts on demand and
   exits a few minutes after its last window closes.
-- **`kopiloom.exe` passes the request to the agent and exits.** If the agent is not running, the CLI starts it.
+- **`kopi.exe` passes the request to the agent and exits.** If the agent is not running, the CLI starts it.
 
 ### Data locations
 
@@ -238,7 +238,9 @@ last job finishes, the window shows a summary for a few seconds and then closes.
   - what happens at logon with unfinished jobs
   - keep the machine awake
   - default workers and verification
-  - which Explorer menu items appear
+  - **Explorer menu entries:** one switch that shows or hides all of them, and a switch per entry.
+    The user can change them at any time; a change adds or removes the registry entries at once, with no
+    restart of Explorer or the app.
   - check for updates automatically
   - theme
 - **About:** version, Check for updates, Update and restart, as on Co-op Warrior's About page.
@@ -254,15 +256,19 @@ The dev PC runs Windows 10, so the classic right-click menu comes first. On Wind
 appear under "Show more options".
 
 - Registered per user under `HKCU\Software\Classes` (`*\shell`, `Directory\shell`,
-  `Directory\Background\shell`), so no admin is needed. Velopack's install hook adds the entries and its
-  uninstall hook removes them.
+  `Directory\Background\shell`), so no admin is needed. Velopack's install hook adds the entries the
+  settings allow (all of them on a new install) and its uninstall hook removes them all.
+- **Shown or hidden from the app.** The dashboard's settings page has a switch for all the entries and one
+  per entry, so the user can hide them and bring them back at any time. Turning a switch off deletes that
+  entry's registry key; turning it on writes it again. The choice is kept in the settings file, so an
+  update re-registers only the entries the user left on.
 - Entries on files and folders:
   - **Kopiloom: Copy to…** and **Kopiloom: Move to…** open the small window with a destination picker and the
     recent destinations.
   - **Kopiloom: Copy** and **Kopiloom: Cut** remember the selection for a later paste.
 - Entry on a folder or its background: **Kopiloom: Paste here**, which starts the job.
 - **Selecting many items.** For a classic menu entry, Explorer starts the command once per selected item.
-  `kopiloom.exe` sends each item to the agent, and the agent gathers the items that arrive within about
+  `kopi.exe` sends each item to the agent, and the agent gathers the items that arrive within about
   300 ms into one job.
 - **Later:** a C++ `IExplorerCommand` handler receives the whole selection in one call. On Windows 11,
   together with a sparse package, it puts the entries in the top-level menu. The sparse package must be
@@ -270,13 +276,13 @@ appear under "Show more options".
 
 ## CLI
 
-`kopiloom.exe` is what Explorer calls, and it is also useful for scripts and tests:
+`kopi.exe` is what Explorer calls, and it is also useful for scripts and tests:
 
 ```
-kopiloom copy <source>... <destination> [--verify] [--workers N] [--conflict skip|overwrite|older|keep-both] [--wait]
-kopiloom move <source>... <destination> [...]
-kopiloom jobs                      # list jobs and their state
-kopiloom pause|resume|cancel <id>
+kopi copy <source>... <destination> [--verify] [--workers N] [--conflict skip|overwrite|older|keep-both] [--wait]
+kopi move <source>... <destination> [...]
+kopi jobs                      # list jobs and their state
+kopi pause|resume|cancel <id>
 ```
 
 ## Installer, updates and releases
@@ -308,7 +314,7 @@ The release details:
 src\Kopiloom.Core\       engine: scan, copy pipeline, journal, Win32 interop. No UI, no pipe.
 src\Kopiloom.Protocol\   pipe messages, shared by agent, CLI and UI (source-generated JSON, AOT-safe)
 src\Kopiloom.Agent\      NativeAOT host: job scheduler, pipe server, tray icon, logon resume
-src\Kopiloom.Cli\        NativeAOT kopiloom.exe
+src\Kopiloom.Cli\        NativeAOT kopi.exe
 src\Kopiloom.App\        WinUI 3: small window, dashboard, settings, Velopack entry point
 tests\Kopiloom.Core.Tests\   unit tests and fault-injection tests
 tests\Kopiloom.Bench\        benchmark harness against robocopy
@@ -337,7 +343,7 @@ docs\                 plans, decisions, architecture, releasing
 - [x] Move: across volumes (copy, then delete) and within a volume (rename)
 - [x] Network-wait state with probing, retry policy, error list
 - [x] Fault-injection tests for every row of the recovery table
-- [x] `kopiloom copy`/`kopiloom move` working in-process (before the agent exists), to replace the prototype
+- [x] `kopi copy`/`kopi move` working in-process (before the agent exists), to replace the prototype
 - [x] First real test from `\\Neo-PC`, with robocopy for comparison
 - [x] Automated process-kill harness: 100 kills of the agent mid-job, for a copy and a move, lost nothing
 
@@ -353,9 +359,11 @@ Detailed in [2026-12-22-milestone-2-agent.md](2026-12-22-milestone-2-agent.md).
 
 ### Milestone 3: small window
 
-- [ ] WinUI 3 app shell, pipe client, live job snapshots
-- [ ] Job cards with progress, speed, ETA, expand panel, pause and cancel
-- [ ] Network-waiting and finished states, destination picker for "Copy to…" and "Move to…"
+Detailed in [2026-12-22-milestone-3-small-window.md](2026-12-22-milestone-3-small-window.md).
+
+- [x] WinUI 3 app shell, pipe client, live job snapshots
+- [x] Job cards with progress, speed, ETA, expand panel, pause and cancel
+- [x] Network-waiting and finished states, destination picker for "Copy to…" and "Move to…"
 
 ### Milestone 4: dashboard
 
@@ -367,11 +375,11 @@ Detailed in [2026-12-22-milestone-2-agent.md](2026-12-22-milestone-2-agent.md).
 
 - [ ] Registry entries for Copy to, Move to, Copy, Cut and Paste here
 - [ ] Grouping a multi-item selection into one job
-- [ ] Settings toggles that add and remove the entries
+- [ ] Settings page switches (all entries, and each entry) that add and remove them at once, kept across updates
 
 ### Milestone 6: installer and updates
 
-- [ ] Velopack entry point and hooks (Explorer entries, logon entry, stop agent)
+- [ ] Velopack entry point and hooks (Explorer entries the settings allow, logon entry, stop agent)
 - [ ] Updater and the About page; deferring updates while jobs run
 - [ ] Release.ps1, release workflow, releasing.md
 - [ ] When the build is finished: make the repo public, then the first release

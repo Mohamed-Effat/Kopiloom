@@ -143,6 +143,46 @@ public sealed class AgentTests : IDisposable
     }
 
     [Fact]
+    public async Task Watching_all_jobs_includes_one_that_just_finished()
+    {
+        MakeSource(largeFiles: 1, largeSize: 1 << 20);
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+        long id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst))).JobId;
+        await AgentHost.WaitForAsync(client, id, AgentHost.Finished);
+
+        var first = new TaskCompletionSource<SnapshotEvent>();
+        client.Snapshot += e => first.TrySetResult(e);
+        await client.RequestAsync<OkResponse>(new WatchRequest(null));
+
+        var snapshot = await first.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains(snapshot.Jobs, j => j.Id == id && j.Status == JobStatus.Done);
+    }
+
+    [Fact]
+    public async Task Not_now_at_logon_pauses_interrupted_jobs_instead_of_resuming_them()
+    {
+        MakeSource(largeFiles: 6, largeSize: 96 << 20);
+        agent.Start();
+        long id;
+        using (var client = await agent.ConnectAsync())
+        {
+            id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst, Workers: 1))).JobId;
+            await Task.Delay(200);
+        }
+        agent.Kill();
+
+        agent.Start(logon: true);
+        using (var client = await agent.ConnectAsync())
+        {
+            Assert.Equal(JobStatus.Interrupted, (await client.RequestAsync<JobsResponse>(new ListJobsRequest())).Jobs.Single(j => j.Id == id).Status);
+            await client.RequestAsync<OkResponse>(new PauseRequest(null, InterruptedOnly: true));
+            await Task.Delay(TimeSpan.FromSeconds(11));
+            Assert.Equal(JobStatus.Paused, (await client.RequestAsync<JobsResponse>(new ListJobsRequest())).Jobs.Single(j => j.Id == id).Status);
+        }
+    }
+
+    [Fact]
     public async Task A_missing_source_is_refused()
     {
         agent.Start();
