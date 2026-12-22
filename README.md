@@ -12,3 +12,10 @@ resumable units and writes a live `PROGRESS.md` next to itself:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\prototype\Copy-Resumable.ps1 -Source '\\server\share\folder' -Destination 'D:\folder'
 ```
+
+## License
+
+Kopiloom is free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md):
+personal and hobby use, charities, schools, public research and government. Selling it, or using it for
+commercial purposes, needs a separate license from the author. See
+[docs/decisions/0001-noncommercial-license.md](docs/decisions/0001-noncommercial-license.md) for why.
