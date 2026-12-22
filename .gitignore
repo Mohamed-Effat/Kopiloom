@@ -1,0 +1,13 @@
+bin/
+obj/
+dist/
+.vs/
+*.user
+artifacts/
+releases/
+releases-local-tests/
+
+# Prototype run output: state, logs and progress list the copied files' paths.
+archive/
+state/
+PROGRESS.md
