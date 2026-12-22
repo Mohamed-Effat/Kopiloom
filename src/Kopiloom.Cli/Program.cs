@@ -20,13 +20,16 @@ static class Program
           kopi retry <job> [--conflict <policy>]           Try a job's failed files again
           kopi errors <job>                                List a job's failed files
           kopi autostart on|off                            Start Kopiloom at logon, resuming jobs
+          kopi menu on|off|status                          Show or hide Kopiloom in Explorer's right-click menu
           kopi agent stop                                  Pause every job and stop the agent
 
         Options for copy and move:
-          --workers <n>        Files copied at once (default 8 from a network share, 4 otherwise)
+          --workers <n>        Files copied at once (default from the settings, or 8 from a network
+                               share and 4 otherwise)
           --verify             Compare each copy with its source after copying
           --conflict <policy>  When the destination has a different file with the same name:
-                               ask (default, leaves it failed), skip, overwrite, older, keep-both
+                               ask (leaves it failed), skip, overwrite, older, keep-both. The default
+                               comes from the settings, and is ask until changed there
           --detach             Return once the job has started instead of showing its progress
           --no-agent           Run the job in this window instead of the background agent
 
@@ -69,6 +72,7 @@ static class Program
         "retry" => RetryAsync(args[1..]),
         "errors" => WithAgent(c => ListErrorsAsync(c, JobId(args[1..]))),
         "autostart" => Task.FromResult(Autostart(args[1..])),
+        "menu" => Task.FromResult(Menu(args[1..])),
         "agent" when args.Length > 1 && args[1].Equals("stop", StringComparison.OrdinalIgnoreCase) => StopAgentAsync(),
         "help" or "--help" or "-h" or "/?" => Task.FromResult(ShowUsage(Exit.Done)),
         _ => Task.FromResult(ShowUsage()),
@@ -92,8 +96,9 @@ static class Program
     {
         var paths = new List<string>();
         int? workers = null;
-        bool verify = false, detach = false, noAgent = false;
-        var conflict = JobConflict.Ask;
+        bool? verify = null;
+        bool detach = false, noAgent = false;
+        JobConflict? conflict = null;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i].ToLowerInvariant())
@@ -216,6 +221,30 @@ static class Program
         return Exit.Done;
     }
 
+    /// <remarks>Changes the setting the app's Settings page shows, so the two stay in step.</remarks>
+    static Exit Menu(string[] args)
+    {
+        string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "";
+        var settings = KopiloomSettings.Load();
+        switch (mode)
+        {
+            case "on" or "off":
+                settings.ExplorerMenu = mode == "on";
+                settings.Save();
+                ExplorerMenu.Apply(settings, AgentProcess.ExePath);
+                break;
+            case "status":
+                break;
+            default:
+                throw new UsageException("Use \"kopi menu on\", \"kopi menu off\" or \"kopi menu status\".");
+        }
+        foreach (var entry in ExplorerMenu.All)
+            Console.WriteLine($"{(ExplorerMenu.IsRegistered(entry, AgentProcess.ExePath) ? "shown " : "hidden")}  {ExplorerMenu.Label(entry)}");
+        if (!ExplorerMenu.Matches(settings, AgentProcess.ExePath))
+            Console.WriteLine($"The entries do not match the settings or point at another copy of Kopiloom. Run \"kopi menu {(settings.ExplorerMenu ? "on" : "off")}\" to set them up for {AgentProcess.ExePath}.");
+        return Exit.Done;
+    }
+
     static async Task<Exit> StopAgentAsync()
     {
         AgentClient client;
@@ -318,11 +347,12 @@ static class Program
     /// <summary>Runs the job in this process, as Milestone 1 did; Ctrl+C pauses it.</summary>
     static Exit RunInProcess(StartJobRequest request)
     {
+        var defaults = KopiloomSettings.Load();
         var spec = new JobSpec(Snapshots.FromProtocol(request.Operation), request.Sources, request.Destination, new JobOptions
         {
-            Workers = request.Workers ?? (request.Sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
-            Verify = request.Verify,
-            Conflict = Snapshots.FromProtocol(request.Conflict),
+            Workers = request.Workers ?? defaults.DefaultWorkers ?? (request.Sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
+            Verify = request.Verify ?? defaults.VerifyByDefault,
+            Conflict = Snapshots.FromProtocol(request.Conflict ?? defaults.DefaultConflict),
         });
         using var journal = new Journal(Journal.DefaultPath);
         long id = journal.FindUnfinished(spec)?.Id ?? journal.CreateJob(spec);

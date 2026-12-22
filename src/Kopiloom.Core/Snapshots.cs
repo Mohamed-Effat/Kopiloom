@@ -29,6 +29,63 @@ public static class Snapshots
     public static JobInfo Info(JobRecord job, JobStatus status) => new(
         job.Id, ToProtocol(job.Operation), [.. job.Sources.Select(s => s.Path)], job.Destination, status, job.CreatedUtc, job.FinishedUtc);
 
+    public static JobInfo Info(JobRecord job, JobStatus status, ItemTotals totals) => Info(job, status) with
+    {
+        TotalFiles = totals.TotalFiles,
+        TotalBytes = totals.TotalBytes,
+        DoneFiles = totals.DoneFiles,
+        DoneBytes = totals.DoneBytes,
+        FailedItems = totals.Failed,
+        SkippedFiles = totals.Skipped,
+    };
+
+    public static ItemTotals Totals(JobProgress p) =>
+        new(p.TotalFiles, p.TotalBytes, p.DoneFiles, p.DoneBytes, p.FailedItems, p.SkippedFiles, 0);
+
+    public static JobDetails Details(JobRecord job, JobInfo info, JournalQueries queries) => new(
+        info, job.Options.Workers, job.Options.Verify, ToProtocol(job.Options.Conflict),
+        [.. queries.Folders(job.Id).Select(f =>
+        {
+            string leaf = job.Sources[f.SourceIndex].Leaf;
+            bool loose = f.Folder == "*";
+            return new FolderProgress(f.Folder.Length == 0 || loose ? leaf : leaf + "\\" + f.Folder, loose,
+                f.Totals.TotalFiles, f.Totals.TotalBytes, f.Totals.DoneFiles, f.Totals.DoneBytes, f.Totals.Failed);
+        })],
+        queries.Totals(job.Id).Changed);
+
+    public static JobItem ToProtocol(JobRecord job, ItemRecord i)
+    {
+        string leaf = job.Sources[i.SourceIndex].Leaf;
+        var status = i.State switch
+        {
+            ItemState.Done => ItemStatus.Done,
+            ItemState.Skipped => ItemStatus.Skipped,
+            ItemState.Failed => ItemStatus.Failed,
+            ItemState.Pending => ItemStatus.Waiting,
+            _ => ItemStatus.Copying,
+        };
+        return new JobItem(i.Id, i.Rel.Length == 0 ? leaf : leaf + "\\" + i.Rel, i.IsDir, i.Size, status, i.Error, i.Note);
+    }
+
+    public static ItemQuery FromProtocol(ItemFilter filter) => filter switch
+    {
+        ItemFilter.Failed => ItemQuery.Failed,
+        ItemFilter.Skipped => ItemQuery.Skipped,
+        ItemFilter.Changed => ItemQuery.Changed,
+        ItemFilter.NotDone => ItemQuery.NotDone,
+        ItemFilter.Done => ItemQuery.Done,
+        _ => ItemQuery.All,
+    };
+
+    public static JobConflict ToProtocol(ConflictPolicy conflict) => conflict switch
+    {
+        ConflictPolicy.Skip => JobConflict.Skip,
+        ConflictPolicy.Overwrite => JobConflict.Overwrite,
+        ConflictPolicy.OverwriteIfOlder => JobConflict.OverwriteIfOlder,
+        ConflictPolicy.KeepBoth => JobConflict.KeepBoth,
+        _ => JobConflict.Ask,
+    };
+
     /// <summary>The status of a job that is not running.</summary>
     public static JobStatus StatusOf(JobState state) => state switch
     {

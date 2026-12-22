@@ -17,9 +17,14 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
 - `dotnet test tests\Kopiloom.Agent.Tests -c Release --blame-hang-timeout 120s` starts real agent processes,
   each with its own `KOPILOOM_PIPE` and `KOPILOOM_JOURNAL`, and includes the kill harness. Set
   `KOPILOOM_KILLS=100` for the long run (about 3 minutes).
-- `tools\build\Publish-Dev.ps1` publishes `kopi.exe` and `Kopiloom.Agent.exe` with NativeAOT into `dist\`,
-  where the CLI finds the agent. For manual tests, set `KOPILOOM_PIPE` and `KOPILOOM_JOURNAL` so they do not
-  touch the user's real agent and jobs.
+- `tools\build\Publish-Dev.ps1` publishes `kopi.exe`, `Kopiloom.Agent.exe` and `Kopiloom.exe` into `dist\`
+  (or `-Output <folder>`), where each finds the others. For manual tests, set `KOPILOOM_PIPE`,
+  `KOPILOOM_JOURNAL` and `KOPILOOM_SETTINGS` so they do not touch the user's real agent, jobs and settings; a
+  process the app or CLI starts inherits them. The user may have an agent running from `dist\`, which locks
+  it: publish to another folder rather than stopping it.
+- `tools\release\Release.ps1 -Version X.Y.Z` builds `releases\Kopiloom-win-Setup.exe` with Velopack (`vpk`
+  1.2.161). Publishing a release happens only in the GitHub workflow, only when the owner asks. See
+  docs/releasing.md.
 - `kopi.exe` keeps its journal in `%AppData%\Kopiloom\journal.db`. Set `KOPILOOM_JOURNAL` to another
   path for manual tests so they do not mix with real jobs.
 - `tests\Kopiloom.Bench` (`kopiloom-bench.exe`) times robocopy or Kopiloom on one tree and checks the copy.
@@ -33,9 +38,15 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   keep-awake, tray icon, logs in `%LocalAppData%\Kopiloom\logs`.
 - `src\Kopiloom.Cli` - NativeAOT `kopi.exe`, the command line. It cannot be called `kopiloom.exe`: Windows
   file names ignore case, and the app is `Kopiloom.exe` in the same folder.
-- `src\Kopiloom.App` - WinUI 3 app (`Kopiloom.exe`), the main exe for Velopack. `MiniWindow` is the small
-  window; `Controls\` has its cards. `Program.Main` hands a second launch to the first instance
-  (`AppInstance`), so `--copy-to`, `--move-to` and `--resume-at` always reach one window.
+- `src\Kopiloom.App` - WinUI 3 app (`Kopiloom.exe`), the main exe for Velopack. With no arguments it opens
+  `DashboardWindow` (pages in `Pages\`, job details in `Controls\JobDetailsView`); `--show`, `--copy-to`,
+  `--move-to` and `--resume-at` open `MiniWindow`. `Program.Main` runs Velopack's hooks (`InstallHooks`), then
+  hands a second launch to the first instance (`AppInstance`), so every request reaches one process.
+- Explorer's menu entries run `Kopiloom.Agent.exe --shell …` (`ShellCommand`, `ShellRequests`); the registry
+  code is `Kopiloom.Protocol\ExplorerMenu`. The settings file (`KopiloomSettings`) is written by the app and
+  reread by the agent on `ReloadSettingsRequest`.
+- The dashboard's queries use `JournalQueries`, a second read-only SQLite connection, so they never block the
+  journal writer.
 - `src\Assets` - the icon, drawn by `tools\build\Make-Icon.ps1`; every exe embeds it.
 - `src\app.manifest` - shared by every exe; turns on long paths.
 - `prototype\Copy-Resumable.ps1` - the robocopy script the app grew out of.
@@ -49,6 +60,10 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   `JobSnapshot`) breaks the generated `XamlTypeInfo.g.cs`; keep such members internal.
 - **Lambda parameter `_`:** inside `x => { _ = Something(); }` with the parameter named `_`, `_ =` assigns to
   the parameter instead of discarding. This has broken the build twice.
+- **Agent tests and settings:** `AgentHost` gives each test agent its own `KOPILOOM_SETTINGS`; without it the
+  agent reads the user's real settings file and its defaults change the jobs.
+- **Run tests with `--blame-hang-timeout`.** Without it a hung test (an engine wait that never ends) blocks the
+  run forever instead of failing.
 - **Window captures for checking the UI:** a capture tool must be per-monitor DPI aware
   (`SetThreadDpiAwarenessContext(-4)`), or Windows hands it a scaled-down window size and the image is clipped.
 

@@ -1,7 +1,7 @@
 # Kopiloom: a resumable copy and move app for Windows
 
 - Date: 2026-12-22
-- Status: Draft
+- Status: Milestones 0 to 6 built; the first release waits for the owner
 
 ## Goal
 
@@ -262,14 +262,15 @@ appear under "Show more options".
   per entry, so the user can hide them and bring them back at any time. Turning a switch off deletes that
   entry's registry key; turning it on writes it again. The choice is kept in the settings file, so an
   update re-registers only the entries the user left on.
+- **The commands run `Kopiloom.Agent.exe --shell …`**, a windowed program, so no console flashes up.
 - Entries on files and folders:
   - **Kopiloom: Copy to…** and **Kopiloom: Move to…** open the small window with a destination picker and the
     recent destinations.
   - **Kopiloom: Copy** and **Kopiloom: Cut** remember the selection for a later paste.
 - Entry on a folder or its background: **Kopiloom: Paste here**, which starts the job.
 - **Selecting many items.** For a classic menu entry, Explorer starts the command once per selected item.
-  `kopi.exe` sends each item to the agent, and the agent gathers the items that arrive within about
-  300 ms into one job.
+  Each process sends its item to the agent, and the agent gathers the items that arrive within about
+  400 ms into one destination picker or one selection.
 - **Later:** a C++ `IExplorerCommand` handler receives the whole selection in one call. On Windows 11,
   together with a sparse package, it puts the entries in the top-level menu. The sparse package must be
   signed, which needs a code-signing certificate.
@@ -351,11 +352,11 @@ docs\                 plans, decisions, architecture, releasing
 
 Detailed in [2026-12-22-milestone-2-agent.md](2026-12-22-milestone-2-agent.md).
 
-- [ ] Agent host with single-instance mutex, pipe server and protocol
-- [ ] Job scheduler: queue by physical disk, pause, resume, cancel
-- [ ] Logon start and resume prompt, keep-awake, safe exit
-- [ ] Tray icon
-- [ ] CLI talks to the agent and starts it when needed
+- [x] Agent host with single-instance mutex, pipe server and protocol
+- [x] Job scheduler: queue by physical disk, pause, resume, cancel
+- [x] Logon start and resume prompt, keep-awake, safe exit
+- [x] Tray icon
+- [x] CLI talks to the agent and starts it when needed
 
 ### Milestone 3: small window
 
@@ -367,21 +368,27 @@ Detailed in [2026-12-22-milestone-3-small-window.md](2026-12-22-milestone-3-smal
 
 ### Milestone 4: dashboard
 
-- [ ] Job list and history
-- [ ] Job details: per-folder bars, speed chart, file list with filters, error list actions, Markdown report
-- [ ] New job page, queue view, settings
+Detailed in [2026-12-22-milestone-4-dashboard.md](2026-12-22-milestone-4-dashboard.md).
+
+- [x] Job list and history
+- [x] Job details: per-folder bars, speed chart, file list with filters, error list actions, Markdown report
+- [x] New job page, queue view, settings
 
 ### Milestone 5: Explorer menu
 
-- [ ] Registry entries for Copy to, Move to, Copy, Cut and Paste here
-- [ ] Grouping a multi-item selection into one job
-- [ ] Settings page switches (all entries, and each entry) that add and remove them at once, kept across updates
+Detailed in [2026-12-22-milestone-5-explorer-menu.md](2026-12-22-milestone-5-explorer-menu.md).
+
+- [x] Registry entries for Copy to, Move to, Copy, Cut and Paste here
+- [x] Grouping a multi-item selection into one job
+- [x] Settings page switches (all entries, and each entry) that add and remove them at once, kept across updates
 
 ### Milestone 6: installer and updates
 
-- [ ] Velopack entry point and hooks (Explorer entries the settings allow, logon entry, stop agent)
-- [ ] Updater and the About page; deferring updates while jobs run
-- [ ] Release.ps1, release workflow, releasing.md
+Detailed in [2026-12-22-milestone-6-installer.md](2026-12-22-milestone-6-installer.md).
+
+- [x] Velopack entry point and hooks (Explorer entries the settings allow, logon entry, stop agent)
+- [x] Updater and the About page; pausing jobs for an update and resuming them after it
+- [x] Release.ps1, release workflow, releasing.md
 - [ ] When the build is finished: make the repo public, then the first release
 
 ### Later

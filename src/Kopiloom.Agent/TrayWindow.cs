@@ -13,7 +13,7 @@ sealed unsafe partial class TrayWindow
     const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_SHOWTIP = 0x80;
     const uint MF_STRING = 0, MF_GRAYED = 1, MF_SEPARATOR = 0x800, TPM_RIGHTBUTTON = 2, TPM_RETURNCMD = 0x100;
     const uint MB_YESNO = 4, MB_ICONQUESTION = 0x20, IDYES = 6;
-    const int CmdPauseAll = 1, CmdResumeAll = 2, CmdExit = 3;
+    const int CmdPauseAll = 1, CmdResumeAll = 2, CmdExit = 3, CmdOpen = 4;
 
     [StructLayout(LayoutKind.Sequential)]
     struct WNDCLASSEXW
@@ -136,12 +136,15 @@ sealed unsafe partial class TrayWindow
     static TrayWindow? instance;
 
     readonly JobManager manager;
+    readonly Action<string> startApp;
     readonly uint taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     nint hwnd, icon;
 
-    public TrayWindow(JobManager manager, CancellationToken exit)
+    /// <param name="startApp">Starts <c>Kopiloom.exe</c> with the given arguments.</param>
+    public TrayWindow(JobManager manager, CancellationToken exit, Action<string> startApp)
     {
         this.manager = manager;
+        this.startApp = startApp;
         instance = this;
         exit.Register(() => PostMessage(hwnd, WM_CLOSE, 0, 0));
     }
@@ -223,6 +226,8 @@ sealed unsafe partial class TrayWindow
         nint menu = CreatePopupMenu();
         AppendMenu(menu, MF_STRING | MF_GRAYED, 0, Tooltip());
         AppendMenu(menu, MF_SEPARATOR, 0, null);
+        AppendMenu(menu, MF_STRING, CmdOpen, "Open Kopiloom");
+        AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, CmdPauseAll, "Pause all");
         AppendMenu(menu, MF_STRING, CmdResumeAll, "Resume all");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
@@ -235,6 +240,9 @@ sealed unsafe partial class TrayWindow
         DestroyMenu(menu);
         switch (command)
         {
+            case CmdOpen:
+                startApp("");
+                break;
             case CmdPauseAll:
                 manager.Pause(null);
                 break;
@@ -243,7 +251,7 @@ sealed unsafe partial class TrayWindow
                 break;
             case CmdExit:
                 int count = manager.RunningCount;
-                if (count == 0 || MessageBox(hwnd, $"Kopiloom is running {count} job{(count == 1 ? "" : "s")}. Pause and exit?\n\nResume later from the Kopiloom command line or app.",
+                if (count == 0 || MessageBox(hwnd, $"Kopiloom is running {count} job{(count == 1 ? "" : "s")}. Pause and exit?\n\nResume later from the Kopiloom app.",
                         "Kopiloom", MB_YESNO | MB_ICONQUESTION) == IDYES)
                     PostMessage(hwnd, WM_CLOSE, 0, 0);
                 break;
@@ -273,8 +281,11 @@ sealed unsafe partial class TrayWindow
         }
         switch (msg)
         {
-            case TrayCallback when (uint)lParam is WM_RBUTTONUP or WM_LBUTTONDBLCLK:
+            case TrayCallback when (uint)lParam == WM_RBUTTONUP:
                 ShowMenu();
+                return 0;
+            case TrayCallback when (uint)lParam == WM_LBUTTONDBLCLK:
+                startApp("");
                 return 0;
             case WM_TIMER:
                 UpdateIcon();

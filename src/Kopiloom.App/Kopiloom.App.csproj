@@ -24,6 +24,9 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="CommunityToolkit.WinUI.Controls.SettingsControls" Version="8.2.251219" />
+    <!-- Keep on the same version as the vpk tool in tools\release\Release.ps1 and the release workflow. -->
+    <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,6 +36,8 @@
   <ItemGroup>
     <Content Include="..\Assets\Kopiloom.ico" Link="Assets\Kopiloom.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Assets\Kopiloom.png" Link="Assets\Kopiloom.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\LICENSE.md" Link="LICENSE.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\THIRD-PARTY-NOTICES.txt" Link="THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The Windows App SDK self-contained targets copy ONNX Runtime and DirectML (about 40 MB)

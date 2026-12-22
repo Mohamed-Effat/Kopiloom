@@ -27,6 +27,33 @@ public sealed class RecoveryTests : IDisposable
     static Func<ItemRecord, bool> Named(string rel) => i => i.Rel == rel;
 
     [Fact]
+    public async Task Move_resumed_after_source_folders_were_removed_but_not_recorded_finishes_cleanly()
+    {
+        Tree.Mixed(src);
+        var expected = Tree.Snapshot(src);
+        long id = journal.CreateJob(Engine.Spec(Operation.Move, src, dst));
+        var (first, _) = await Engine.Run(journal, id, Engine.Settings(allowRename: false));
+        Assert.Equal(JobState.Done, first);
+        Assert.False(Directory.Exists(src));
+
+        // As if the agent was killed after deleting the source folders and before their records were written.
+        using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={journal.Path};Pooling=False"))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = $"UPDATE items SET state = {(int)ItemState.Pending} WHERE job_id = {id} AND is_dir = 1";
+            Assert.True(cmd.ExecuteNonQuery() > 1);
+        }
+        journal.SetJobState(id, JobState.Active);
+
+        var (state, progress) = await Engine.Run(journal, id, Engine.Settings(allowRename: false));
+
+        Assert.Equal(JobState.Done, state);
+        Assert.Equal(0, progress.FailedItems);
+        Tree.AssertSame(expected, Path.Combine(dst, "src"));
+    }
+
+    [Fact]
     public async Task Crash_mid_file_resumes_from_the_last_durable_offset()
     {
         Tree.Write(src, "large.bin", LargeSize);

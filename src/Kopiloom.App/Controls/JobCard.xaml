@@ -55,6 +55,7 @@
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 <TextBlock x:Name="CurrentText" Style="{StaticResource CaptionTextBlockStyle}" MaxLines="3"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                <HyperlinkButton Content="Show in the dashboard" Padding="0" FontSize="12" Click="OnDashboardClick" />
                 <Grid Height="40" Margin="0,4,0,0">
                     <Border BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1" />
                     <Canvas x:Name="Graph" SizeChanged="OnGraphSizeChanged">

@@ -17,8 +17,24 @@ public sealed class ProtocolTests
         new ErrorResponse("Source not found") { Id = 9 },
         new StartJobResponse(12, true),
         new JobsResponse([new JobInfo(1, JobOperation.Copy, ["a"], "b", JobStatus.Queued, DateTime.UtcNow, null)]),
+        new StartJobRequest(JobOperation.Copy, ["a"], "b", AfterOthers: true),
+        new SkipRequest(4, [1L << 32, (1L << 32) + 5]),
+        new RetryRequest(4, null, [7]),
+        new GetJobDetailsRequest(3),
+        new ListItemsRequest(3, ItemFilter.Failed, "sub", 500, 500),
+        new RemoveJobsRequest([1, 2]),
+        new ReloadSettingsRequest(),
+        new ShutdownRequest(KeepJobsActive: true),
+        new PickDestinationRequest(JobOperation.Move, @"C:"),
+        new ClipboardRequest(JobOperation.Copy, @"C:"),
+        new PasteRequest(@"D:"),
+        new PickDestinationResponse(JobOperation.Copy, [@"C:", @"C:"]),
+        new ItemsResponse([new JobItem(9, @"src.txt", false, 100, ItemStatus.Failed, "Access is denied.", null)], 1),
+        new JobDetailsResponse(new JobDetails(
+            new JobInfo(1, JobOperation.Move, ["a"], "b", JobStatus.Done, DateTime.UtcNow, DateTime.UtcNow) { TotalFiles = 3, DoneBytes = 7 },
+            8, true, JobConflict.Skip, [new FolderProgress(@"src\sub", false, 3, 30, 1, 10, 1)], 2)),
         new SnapshotEvent([new JobSnapshot { Id = 2, Operation = JobOperation.Copy, Sources = ["a"], Destination = "b", Status = JobStatus.Running,
-            TotalBytes = 10, DoneBytes = 4, WaitingFor = @"\\server\share", Current = ["a\\x.bin"] }]),
+            TotalBytes = 10, DoneBytes = 4, WaitingFor = @"\\server\share", Current = ["a\\x.bin"], QueuedBehind = 1, AfterOthers = true }]),
     ];
 
     [Theory]
@@ -227,7 +243,14 @@ public sealed class AgentTests : IDisposable
         }
 
         using (var client = await agent.ConnectAsync())
-            Assert.Equal(JobStatus.Done, (await AgentHost.WaitForAsync(client, id, AgentHost.Finished)).Status);
+        {
+            var status = (await AgentHost.WaitForAsync(client, id, AgentHost.Finished)).Status;
+            if (status != JobStatus.Done)
+            {
+                var failed = (await client.RequestAsync<ErrorsResponse>(new GetErrorsRequest(id))).Items;
+                Assert.Fail($"The job ended {status}: " + string.Join("; ", failed.Select(f => $"{f.Path}: {f.Error}")));
+            }
+        }
 
         output.WriteLine($"{operation}: the agent was killed {killedWhileRunning} time(s) while the job ran.");
         Assert.True(killedWhileRunning > 0, "The job finished before the first kill; make the source larger.");

@@ -51,8 +51,11 @@ public sealed class JobRunner : IDisposable
     /// <summary>Paths that must answer for the job to go on: each source, and the drive or share of the
     /// destination, which exists before the destination folder is created.</summary>
     IEnumerable<string> Roots() =>
-        job.Sources.Where(s => s.Rename != RenameState.Renamed).Select(s => s.Path)
+        job.Sources.Where(s => s.Rename != RenameState.Renamed && !movedAway.Contains(s.Index)).Select(s => s.Path)
             .Append(Path.GetPathRoot(job.Destination) ?? job.Destination);
+
+    /// <summary>Sources of a move that an earlier run already finished and deleted, before recording all of it.</summary>
+    readonly HashSet<int> movedAway = [];
 
     /// <returns>The state the job is left in.</returns>
     /// <exception cref="SimulatedCrashException">A test crash point was hit; nothing more was written.</exception>
@@ -86,6 +89,7 @@ public sealed class JobRunner : IDisposable
             else if (!item.IsFinal) Enqueue(item);
         }
         Progress.ScanComplete = job.ScanComplete;
+        FindMovedAwaySources();
 
         await WaitForRootsAsync(ct).ConfigureAwait(false);
         Directory.CreateDirectory(job.Destination);
@@ -110,6 +114,9 @@ public sealed class JobRunner : IDisposable
             return paused;
         }
 
+        // A move deletes source folders next. Every record before that point, the end of the scan above all, must be
+        // durable first: a run that resumes with the scan unfinished would look for folders that are already gone.
+        await writer.Flush().ConfigureAwait(false);
         FinishDirectories();
         await writer.Flush().ConfigureAwait(false);
         var final = Progress.FailedItems > 0 ? JobState.DoneWithErrors : JobState.Done;
@@ -152,6 +159,21 @@ public sealed class JobRunner : IDisposable
     static bool IsInside(string path, string folder) =>
         path.Equals(folder, StringComparison.OrdinalIgnoreCase) ||
         path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A move source that is gone, while the folder holding it can be reached, with the scan finished and no
+    /// file of it left to copy, was deleted by an earlier run: waiting for it to come back would wait forever.</summary>
+    void FindMovedAwaySources()
+    {
+        if (job.Operation != Operation.Move || !job.ScanComplete) return;
+        foreach (var source in job.Sources)
+        {
+            if (settings.IsReachable(source.Path)) continue;
+            string? parent = Path.GetDirectoryName(source.Path.TrimEnd('\\'));
+            if (parent is null || !settings.IsReachable(parent)) continue;
+            bool workLeft = byKey.Values.Any(i => i.SourceIndex == source.Index && !i.IsDir && i.State is ItemState.Pending or ItemState.Copying);
+            if (!workLeft) movedAway.Add(source.Index);
+        }
+    }
 
     async Task WaitForRootsAsync(CancellationToken ct)
     {
@@ -539,7 +561,7 @@ public sealed class JobRunner : IDisposable
                     else
                     {
                         item.State = ItemState.Skipped;
-                        item.Note = "Already at the destination.";
+                        item.Note = ItemNotes.AlreadyThere;
                         _ = writer.Update(item);
                     }
                     return;
@@ -605,7 +627,7 @@ public sealed class JobRunner : IDisposable
                     Fail(item, "The source file kept changing while it was copied, so it was not moved.");
                     return;
                 }
-                item.Note = "The source file changed while it was copied; the copy may not match its latest version.";
+                item.Note = ItemNotes.SourceChanged;
             }
             break;
         }
@@ -761,9 +783,12 @@ public sealed class JobRunner : IDisposable
                 if (job.Operation == Operation.Move)
                 {
                     try { Directory.Delete(SourcePath(source, dir), recursive: false); }
+                    // An earlier run deleted it and stopped before recording that. The folder holding the source
+                    // still being there shows the share is reachable and the folder really is gone.
+                    catch (DirectoryNotFoundException) when (Directory.Exists(System.IO.Path.GetDirectoryName(source.Path.TrimEnd('\\')))) { }
                     catch (IOException) when (Directory.Exists(SourcePath(source, dir)))
                     {
-                        dir.Note = "The source folder was not removed because it still has files that were not moved.";
+                        dir.Note = ItemNotes.FolderKept;
                     }
                 }
                 dir.State = ItemState.Done;

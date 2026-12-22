@@ -11,13 +11,24 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Grid x:Name="TitleBar" Padding="12,0,0,0" ColumnSpacing="8">
+        <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="CaptionSpace" Width="0" />
             </Grid.ColumnDefinitions>
-            <Image x:Name="TitleIcon" Width="16" Height="16" VerticalAlignment="Center" />
-            <TextBlock Grid.Column="1" Text="Kopiloom" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+            <Grid x:Name="TitleBar" Padding="12,0,0,0" ColumnSpacing="8" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Image x:Name="TitleIcon" Width="16" Height="16" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="Kopiloom" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+            </Grid>
+            <Button x:Name="DashboardButton" Grid.Column="1" Style="{StaticResource CardIconButtonStyle}" Height="30" Click="OnDashboardClick"
+                    ToolTipService.ToolTip="Open the dashboard" AutomationProperties.Name="Open the dashboard">
+                <FontIcon Glyph="&#xE8A7;" FontSize="13" />
+            </Button>
         </Grid>
 
         <Grid Grid.Row="1" Padding="10,0,10,10">

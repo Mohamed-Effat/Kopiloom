@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Kopiloom.App.Pages.JobsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:models="using:Kopiloom.App.Models"
+    xmlns:controls="using:Kopiloom.App.Controls">
+
+    <Page.Resources>
+        <DataTemplate x:Key="JobRowTemplate" x:DataType="models:JobRow">
+            <Grid Padding="0,8,4,8" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <FontIcon Glyph="{x:Bind Glyph, Mode=OneWay}" FontSize="16" VerticalAlignment="Top" Margin="0,2,0,0" />
+                <StackPanel Grid.Column="1" Spacing="2">
+                    <TextBlock Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}"
+                               TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                    <TextBlock Text="{x:Bind Subtitle, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
+                    <ProgressBar Value="{x:Bind Percent, Mode=OneWay}" IsIndeterminate="{x:Bind IsIndeterminate, Mode=OneWay}"
+                                 ShowPaused="{x:Bind ShowPaused, Mode=OneWay}" ShowError="{x:Bind ShowError, Mode=OneWay}"
+                                 Maximum="100" Margin="0,4,0,2" />
+                    <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
+                </StackPanel>
+            </Grid>
+        </DataTemplate>
+    </Page.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="380" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <Grid Padding="24,16,8,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Margin="0,0,0,8">
+                <TextBlock Text="Jobs" Style="{StaticResource TitleTextBlockStyle}" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="4">
+                    <Button x:Name="ClearButton" Click="OnClearClick" ToolTipService.ToolTip="Remove finished jobs from the list"
+                            AutomationProperties.Name="Clear finished jobs">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                            <TextBlock Text="Clear finished" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,12,0">
+                <StackPanel>
+                    <TextBlock x:Name="ActiveHeader" Text="Running and queued" Style="{StaticResource SectionLabelStyle}" />
+                    <ListView x:Name="ActiveList" ItemTemplate="{StaticResource JobRowTemplate}" SelectionMode="Single"
+                              SelectionChanged="OnListSelectionChanged" />
+                    <TextBlock x:Name="PausedHeader" Text="Paused and interrupted" Style="{StaticResource SectionLabelStyle}" />
+                    <ListView x:Name="PausedList" ItemTemplate="{StaticResource JobRowTemplate}" SelectionMode="Single"
+                              SelectionChanged="OnListSelectionChanged" />
+                    <TextBlock x:Name="HistoryHeader" Text="History" Style="{StaticResource SectionLabelStyle}" />
+                    <ListView x:Name="HistoryList" ItemTemplate="{StaticResource JobRowTemplate}" SelectionMode="Single"
+                              SelectionChanged="OnListSelectionChanged" />
+                    <TextBlock x:Name="EmptyText" Margin="12,16,0,0" TextWrapping="Wrap" Style="{StaticResource SecondaryTextStyle}"
+                               Text="No jobs yet. Start one from New job, or with Kopiloom: Copy to… in Explorer's right-click menu." />
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <Border Grid.Column="1" Style="{StaticResource PanelStyle}" Margin="8,16,24,24" BorderThickness="1">
+            <Grid>
+                <TextBlock x:Name="NoSelectionText" Text="Select a job to see its details." HorizontalAlignment="Center"
+                           VerticalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" />
+                <controls:JobDetailsView x:Name="Details" Visibility="Collapsed" />
+            </Grid>
+        </Border>
+    </Grid>
+</Page>

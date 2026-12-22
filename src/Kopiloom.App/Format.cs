@@ -25,4 +25,11 @@ static class Format
     }
 
     public static string Count(long n, string one, string many) => n == 1 ? $"1 {one}" : $"{n:N0} {many}";
+
+    /// <summary>A past time in local time: the time alone for today, otherwise the date too.</summary>
+    public static string When(DateTime utc)
+    {
+        var local = utc.ToLocalTime();
+        return local.Date == DateTime.Today ? local.ToString("t") : local.ToString("d MMM yyyy, t");
+    }
 }

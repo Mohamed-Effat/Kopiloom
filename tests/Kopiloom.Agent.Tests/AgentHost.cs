@@ -12,7 +12,16 @@ public sealed class AgentHost : IDisposable
 
     public string PipeName { get; } = "kopiloom-test-" + Guid.NewGuid().ToString("N")[..12];
 
-    public AgentHost(TempFolder temp) => journalPath = temp.Sub("journal.db");
+    public AgentHost(TempFolder temp)
+    {
+        journalPath = temp.Sub("journal.db");
+        SettingsPath = temp.Sub("settings.json");
+    }
+
+    /// <summary>The agent's own settings file, so tests never read the user's.</summary>
+    public string SettingsPath { get; }
+
+    public void WriteSettings(KopiloomSettings settings) => settings.Save(SettingsPath);
 
     /// <summary><c>KOPILOOM_AGENT</c> when set (such as a NativeAOT build in dist\), otherwise the agent's build output.</summary>
     static string ExePath
@@ -33,6 +42,7 @@ public sealed class AgentHost : IDisposable
         var info = new ProcessStartInfo(ExePath, logon ? "--no-tray --logon" : "--no-tray") { UseShellExecute = false, CreateNoWindow = true };
         info.Environment["KOPILOOM_PIPE"] = PipeName;
         info.Environment["KOPILOOM_JOURNAL"] = journalPath;
+        info.Environment["KOPILOOM_SETTINGS"] = SettingsPath;
         info.Environment["KOPILOOM_TEST_NO_RENAME"] = "1";
         process = Process.Start(info)!;
     }

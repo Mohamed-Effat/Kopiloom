@@ -135,9 +135,20 @@ public sealed class Journal : IDisposable
     public JobRecord? GetJob(long id) { lock (sync) return ListJobs(id).FirstOrDefault(); }
     public List<ItemRecord> LoadItems(long jobId) { lock (sync) return LoadItemsLocked(jobId); }
 
-    /// <summary>Puts failed items back to pending so the next run tries them again.</summary>
+    /// <summary>Puts failed items back to pending so the next run tries them again, and marks the job active.</summary>
+    /// <param name="itemIds">Only these items; every failed item of the job when null.</param>
     /// <returns>The number of items reset.</returns>
-    public int ResetFailed(long jobId, ConflictPolicy? conflict) { lock (sync) return ResetFailedLocked(jobId, conflict); }
+    public int ResetFailed(long jobId, ConflictPolicy? conflict, IReadOnlyList<long>? itemIds = null)
+    {
+        lock (sync) return ResetFailedLocked(jobId, conflict, itemIds, skip: false);
+    }
+
+    /// <summary>Marks failed items skipped, and marks the job active so the next run finishes it.</summary>
+    /// <inheritdoc cref="ResetFailed"/>
+    public int SkipFailed(long jobId, IReadOnlyList<long>? itemIds = null)
+    {
+        lock (sync) return ResetFailedLocked(jobId, null, itemIds, skip: true);
+    }
 
     public void SetJobState(long jobId, JobState state) { lock (sync) SetJobStateLocked(jobId, state); }
 
@@ -207,28 +218,29 @@ public sealed class Journal : IDisposable
             """;
         cmd.Parameters.AddWithValue("$job", jobId);
         using var r = cmd.ExecuteReader();
-        while (r.Read())
-        {
-            items.Add(new ItemRecord
-            {
-                Id = r.GetInt64(0),
-                SourceIndex = r.GetInt32(1),
-                Rel = r.GetString(2),
-                IsDir = r.GetInt32(3) != 0,
-                Size = r.GetInt64(4),
-                LastWriteTicks = r.GetInt64(5),
-                CreationTicks = r.GetInt64(6),
-                Attributes = (FileAttributes)r.GetInt32(7),
-                State = (ItemState)r.GetInt32(8),
-                Durable = r.GetInt64(9),
-                Attempts = r.GetInt32(10),
-                TargetName = r.IsDBNull(11) ? null : r.GetString(11),
-                Error = r.IsDBNull(12) ? null : r.GetString(12),
-                Note = r.IsDBNull(13) ? null : r.GetString(13),
-            });
-        }
+        while (r.Read()) items.Add(ReadItem(r));
         return items;
     }
+
+    /// <summary>Reads the columns <c>id, source_idx, rel, is_dir, size, mtime, ctime, attrs, state, durable,
+    /// attempts, target_name, error, note</c>, in that order.</summary>
+    internal static ItemRecord ReadItem(SqliteDataReader r) => new()
+    {
+        Id = r.GetInt64(0),
+        SourceIndex = r.GetInt32(1),
+        Rel = r.GetString(2),
+        IsDir = r.GetInt32(3) != 0,
+        Size = r.GetInt64(4),
+        LastWriteTicks = r.GetInt64(5),
+        CreationTicks = r.GetInt64(6),
+        Attributes = (FileAttributes)r.GetInt32(7),
+        State = (ItemState)r.GetInt32(8),
+        Durable = r.GetInt64(9),
+        Attempts = r.GetInt32(10),
+        TargetName = r.IsDBNull(11) ? null : r.GetString(11),
+        Error = r.IsDBNull(12) ? null : r.GetString(12),
+        Note = r.IsDBNull(13) ? null : r.GetString(13),
+    };
 
     /// <summary>The highest item id of a job. Each job's ids start at <c>jobId &lt;&lt; 32</c>, so jobs running
     /// at the same time never pick the same id.</summary>
@@ -244,16 +256,30 @@ public sealed class Journal : IDisposable
         }
     }
 
-    int ResetFailedLocked(long jobId, ConflictPolicy? conflict)
+    int ResetFailedLocked(long jobId, ConflictPolicy? conflict, IReadOnlyList<long>? itemIds, bool skip)
     {
         using var tx = connection.BeginTransaction();
-        using var cmd = connection.CreateCommand();
-        cmd.Transaction = tx;
-        cmd.CommandText = "UPDATE items SET state = $pending, attempts = 0, error = NULL WHERE job_id = $job AND state = $failed";
-        cmd.Parameters.AddWithValue("$pending", (int)ItemState.Pending);
-        cmd.Parameters.AddWithValue("$failed", (int)ItemState.Failed);
-        cmd.Parameters.AddWithValue("$job", jobId);
-        int count = cmd.ExecuteNonQuery();
+        int count = 0;
+        // SQLite allows a limited number of parameters per statement, so long id lists go in batches.
+        var batches = itemIds is null ? [null] : itemIds.Chunk(500).Select(c => (long[]?)c).ToList();
+        foreach (var batch in batches)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = (skip
+                ? "UPDATE items SET state = $skipped, error = NULL, note = $note"
+                : "UPDATE items SET state = $pending, attempts = 0, error = NULL")
+                + " WHERE job_id = $job AND state = $failed"
+                + (batch is null ? "" : $" AND id IN ({string.Join(",", batch.Select((_, i) => "$i" + i))})");
+            cmd.Parameters.AddWithValue("$pending", (int)ItemState.Pending);
+            cmd.Parameters.AddWithValue("$skipped", (int)ItemState.Skipped);
+            cmd.Parameters.AddWithValue("$note", ItemNotes.SkippedByUser);
+            cmd.Parameters.AddWithValue("$failed", (int)ItemState.Failed);
+            cmd.Parameters.AddWithValue("$job", jobId);
+            if (batch is not null)
+                for (int i = 0; i < batch.Length; i++) cmd.Parameters.AddWithValue("$i" + i, batch[i]);
+            count += cmd.ExecuteNonQuery();
+        }
 
         using var job = connection.CreateCommand();
         job.Transaction = tx;
@@ -264,6 +290,30 @@ public sealed class Journal : IDisposable
         job.ExecuteNonQuery();
         tx.Commit();
         return count;
+    }
+
+    /// <summary>Deletes finished jobs and their items from the journal. Unfinished jobs are left alone.</summary>
+    /// <returns>The number of jobs deleted.</returns>
+    public int RemoveFinished(IReadOnlyList<long> jobIds)
+    {
+        lock (sync)
+        {
+            using var tx = connection.BeginTransaction();
+            int count = 0;
+            foreach (long id in jobIds)
+            {
+                using var cmd = connection.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM jobs WHERE id = $job AND state IN ($done, $errors, $cancelled)";
+                cmd.Parameters.AddWithValue("$job", id);
+                cmd.Parameters.AddWithValue("$done", (int)JobState.Done);
+                cmd.Parameters.AddWithValue("$errors", (int)JobState.DoneWithErrors);
+                cmd.Parameters.AddWithValue("$cancelled", (int)JobState.Cancelled);
+                count += cmd.ExecuteNonQuery();
+            }
+            tx.Commit();
+            return count;
+        }
     }
 
     void SetJobStateLocked(long jobId, JobState state)

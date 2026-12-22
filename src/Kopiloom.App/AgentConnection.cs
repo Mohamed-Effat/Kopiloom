@@ -13,6 +13,9 @@ sealed class AgentConnection(DispatcherQueue ui) : IDisposable
     /// <summary>Raised on the UI thread four times a second with every unfinished or just-finished job.</summary>
     public event Action<IReadOnlyList<JobSnapshot>>? Snapshots;
 
+    /// <summary>The jobs of the last snapshot.</summary>
+    public IReadOnlyList<JobSnapshot> LatestJobs { get; private set; } = [];
+
     /// <summary>Raised on the UI thread with a problem reaching the agent, or null once connected.</summary>
     public event Action<string?>? ProblemChanged;
 
@@ -26,11 +29,15 @@ sealed class AgentConnection(DispatcherQueue ui) : IDisposable
             try
             {
                 client = await AgentProcess.ConnectOrStartAsync(stop.Token);
-                client.Snapshot += e => ui.TryEnqueue(() => Snapshots?.Invoke(e.Jobs));
+                client.Snapshot += e => ui.TryEnqueue(() =>
+                {
+                    LatestJobs = e.Jobs;
+                    Snapshots?.Invoke(e.Jobs);
+                });
                 await client.RequestAsync<OkResponse>(new WatchRequest(null), stop.Token);
                 ready.TrySetResult(client);
                 ui.TryEnqueue(() => ProblemChanged?.Invoke(null));
-                await client.Disconnected;
+                await client.Disconnected.WaitAsync(stop.Token);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested)
             {
@@ -57,9 +64,17 @@ sealed class AgentConnection(DispatcherQueue ui) : IDisposable
         return await client.RequestAsync<T>(request);
     }
 
-    public void Dispose()
+    /// <summary>Sends a request if connected, ignoring failures.</summary>
+    public async Task TrySendAsync(Request request)
     {
-        stop.Cancel();
-        stop.Dispose();
+        if (!ready.Task.IsCompletedSuccessfully) return;
+        try
+        {
+            await ready.Task.Result.RequestAsync<OkResponse>(request);
+        }
+        catch (Exception e) when (e is AgentException or IOException or InvalidDataException or ObjectDisposedException) { }
     }
+
+    /// <summary>Disconnects and stops reconnecting, such as before an update stops the agent.</summary>
+    public void Dispose() => stop.Cancel();
 }

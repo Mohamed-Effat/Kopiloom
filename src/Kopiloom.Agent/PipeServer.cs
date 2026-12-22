@@ -4,7 +4,8 @@ using Kopiloom.Protocol;
 namespace Kopiloom.Agent;
 
 /// <summary>Accepts clients on the agent's pipe and answers their requests.</summary>
-sealed class PipeServer(JobManager manager, Action requestExit)
+/// <param name="requestExit">Stops the agent; the argument says whether running jobs stay marked as running.</param>
+sealed class PipeServer(JobManager manager, ShellRequests shell, AgentSettings settings, Action<bool> requestExit)
 {
     public async Task RunAsync(CancellationToken ct)
     {
@@ -37,9 +38,9 @@ sealed class PipeServer(JobManager manager, Action requestExit)
                 Response response;
                 try
                 {
-                    response = Handle(request);
+                    response = request is PickDestinationRequest pick ? await shell.PickAsync(pick).ConfigureAwait(false) : Handle(request);
                 }
-                catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+                catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or System.Data.Common.DbException)
                 {
                     response = new ErrorResponse(e.Message);
                 }
@@ -47,8 +48,8 @@ sealed class PipeServer(JobManager manager, Action requestExit)
 
                 if (request is WatchRequest watch)
                     _ = WatchAsync(connection, watch, closed.Token);
-                if (request is ShutdownRequest)
-                    requestExit();
+                if (request is ShutdownRequest shutdown)
+                    requestExit(shutdown.KeepJobsActive);
             }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or ObjectDisposedException or InvalidDataException) { }
@@ -78,8 +79,26 @@ sealed class PipeServer(JobManager manager, Action requestExit)
                 manager.Cancel(cancel.JobId);
                 return new OkResponse();
             case RetryRequest retry:
-                manager.Retry(retry.JobId, retry.Conflict);
+                manager.Retry(retry.JobId, retry.Conflict, retry.ItemIds);
                 return new OkResponse();
+            case SkipRequest skip:
+                manager.Skip(skip.JobId, skip.ItemIds);
+                return new OkResponse();
+            case GetJobDetailsRequest details:
+                return new JobDetailsResponse(manager.Details(details.JobId));
+            case ListItemsRequest items:
+                return manager.Items(items);
+            case RemoveJobsRequest remove:
+                manager.Remove(remove.JobIds);
+                return new OkResponse();
+            case ReloadSettingsRequest:
+                settings.Reload();
+                return new OkResponse();
+            case ClipboardRequest clip:
+                shell.AddToClipboard(clip);
+                return new OkResponse();
+            case PasteRequest paste:
+                return shell.Paste(paste);
             case WatchRequest or ShutdownRequest:
                 return new OkResponse();
             default:

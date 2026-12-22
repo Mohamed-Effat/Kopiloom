@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
+using Velopack;
 
 namespace Kopiloom.App;
 
@@ -10,11 +11,22 @@ public static partial class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // Setup, updates and uninstall start the app with arguments of their own; Velopack runs the hook and exits.
+        VelopackApp.Build()
+            .OnAfterInstallFastCallback(_ => InstallHooks.AfterInstall())
+            .OnAfterUpdateFastCallback(_ => InstallHooks.AfterUpdate())
+            .OnBeforeUpdateFastCallback(_ => InstallHooks.BeforeUpdate())
+            .OnBeforeUninstallFastCallback(_ => InstallHooks.BeforeUninstall())
+            .Run();
+
         WinRT.ComWrappersSupport.InitializeComWrappers();
 
         var main = AppInstance.FindOrRegisterForKey("Kopiloom");
         if (!main.IsCurrent)
         {
+            // This process may hold the right to take the foreground, from Explorer or the agent; the running
+            // instance needs it to bring its window to the front.
+            NativeMethods.AllowSetForegroundWindow((int)main.ProcessId);
             // Both calls run on a thread-pool (MTA) thread: activation arguments created on this STA
             // thread would need it to pump COM messages while it waits, which it cannot do yet.
             Task.Run(() => main.RedirectActivationToAsync(AppInstance.GetCurrent().GetActivatedEventArgs()).AsTask().Wait()).Wait();

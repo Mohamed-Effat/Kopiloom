@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Page
+    x:Class="Kopiloom.App.Pages.AboutPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:tk="using:CommunityToolkit.WinUI.Controls">
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock Text="About" Style="{StaticResource PageTitleStyle}" />
+
+        <ScrollViewer Grid.Row="1" Padding="{StaticResource PageContentMargin}">
+            <StackPanel MaxWidth="{StaticResource PageMaxWidth}" Spacing="{StaticResource SettingsCardSpacing}">
+
+                <Border Style="{StaticResource CardStyle}" Padding="24">
+                    <Grid ColumnSpacing="20">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Image x:Name="Logo" Width="64" Height="64" VerticalAlignment="Top" />
+                        <StackPanel Grid.Column="1" Spacing="4">
+                            <TextBlock Text="Kopiloom" Style="{StaticResource TitleTextBlockStyle}" />
+                            <TextBlock x:Name="VersionText" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Margin="0,10,0,0" TextWrapping="Wrap"
+                                       Text="Copies and moves files and folders, from network shares above all, and never loses its place: after a dropped connection, a closed window or a restart, every job carries on from where it stopped." />
+                            <TextBlock Margin="0,10,0,0" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Made by Mohamed Effat" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <TextBlock Text="Updates" Style="{StaticResource GroupHeaderStyle}" />
+                <tk:SettingsCard x:Name="UpdateCard" Header="Updates">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE895;" />
+                    </tk:SettingsCard.HeaderIcon>
+                    <StackPanel Orientation="Horizontal" Spacing="12">
+                        <ProgressRing x:Name="UpdateRing" Width="20" Height="20" IsActive="False" />
+                        <Button x:Name="UpdateButton" Content="Check for updates" Click="OnUpdateClick" />
+                    </StackPanel>
+                </tk:SettingsCard>
+                <tk:SettingsCard x:Name="AutoCard" Header="Check for updates automatically"
+                                 Description="When the dashboard opens, Kopiloom looks for a new version on GitHub, at most once a day.">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE823;" />
+                    </tk:SettingsCard.HeaderIcon>
+                    <ToggleSwitch x:Name="AutoToggle" Toggled="OnAutoToggled" />
+                </tk:SettingsCard>
+
+                <TextBlock Text="Built with" Style="{StaticResource GroupHeaderStyle}" />
+                <tk:SettingsCard Header=".NET, Windows App SDK and WinUI 3" Description="The runtime and the app framework, by Microsoft. MIT license.">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE737;" />
+                    </tk:SettingsCard.HeaderIcon>
+                </tk:SettingsCard>
+                <tk:SettingsCard Header="SQLite and Microsoft.Data.Sqlite" Description="The journal that records every job. SQLite is in the public domain; Microsoft.Data.Sqlite is MIT; SQLitePCLRaw is Apache 2.0.">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE8F1;" />
+                    </tk:SettingsCard.HeaderIcon>
+                </tk:SettingsCard>
+                <tk:SettingsCard Header="Windows Community Toolkit" Description="The settings cards on these pages. MIT license.">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE8F1;" />
+                    </tk:SettingsCard.HeaderIcon>
+                </tk:SettingsCard>
+                <tk:SettingsCard Header="Velopack" Description="The installer and automatic updates. MIT license.">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE896;" />
+                    </tk:SettingsCard.HeaderIcon>
+                </tk:SettingsCard>
+
+                <TextBlock Text="License" Style="{StaticResource GroupHeaderStyle}" />
+                <tk:SettingsCard Header="PolyForm Noncommercial License 1.0.0"
+                                 Description="Free to use, change and share for any noncommercial purpose. Click to read the license and the notices for the software above."
+                                 IsClickEnabled="True" Click="OnLicenseClick">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE8A5;" />
+                    </tk:SettingsCard.HeaderIcon>
+                    <tk:SettingsCard.ActionIcon>
+                        <FontIcon Glyph="&#xE8A7;" />
+                    </tk:SettingsCard.ActionIcon>
+                </tk:SettingsCard>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</Page>

@@ -50,6 +50,8 @@ public sealed partial class MiniWindow : Window
             : DesktopAcrylicController.IsSupported() ? new DesktopAcrylicBackdrop()
             : null;
 
+        App.ApplyTheme(Root);
+        App.ThemeChanged += OnThemeChanged;
         closeTimer.Tick += (_, _) => { closeTimer.Stop(); if (CanAutoClose) Close(); };
         agent.Snapshots += OnSnapshots;
         agent.ProblemChanged += OnProblemChanged;
@@ -57,14 +59,24 @@ public sealed partial class MiniWindow : Window
         {
             agent.Snapshots -= OnSnapshots;
             agent.ProblemChanged -= OnProblemChanged;
+            App.ThemeChanged -= OnThemeChanged;
             closeTimer.Stop();
             countdown?.Stop();
         };
-        Root.Loaded += (_, _) => FitToContent();
+        Root.Loaded += (_, _) =>
+        {
+            // The system draws the minimize and close buttons over the right end of the title row.
+            CaptionSpace.Width = new GridLength(AppWindow.TitleBar.RightInset / Scale);
+            FitToContent();
+        };
         Refresh();
     }
 
     double Scale => GetDpiForWindow(hwnd) / 96.0;
+
+    void OnThemeChanged() => App.ApplyTheme(Root);
+
+    void OnDashboardClick(object sender, RoutedEventArgs e) => App.OpenDashboard();
 
     // ---- Content ----
 
@@ -85,6 +97,14 @@ public sealed partial class MiniWindow : Window
         countdown.NotNow += c => { _ = SendAsync(new PauseRequest(null, InterruptedOnly: true)); RemoveCountdown(); };
         countdown.Expired += c => RemoveCountdown();
         Cards.Children.Insert(0, countdown);
+        Refresh();
+    }
+
+    /// <summary>Gives a job a card, even one that finished before this window saw it running.</summary>
+    public void ShowJob(long jobId)
+    {
+        if (cards.ContainsKey(jobId)) return;
+        AddJobCard(jobId, Cards.Children.Count);
         Refresh();
     }
 
@@ -140,6 +160,7 @@ public sealed partial class MiniWindow : Window
         card.CancelClicked += OnCancelClicked;
         card.Dismissed += c => { cards.Remove(c.JobId); RemoveCard(c); };
         card.SizeMayHaveChanged += _ => FitToContent();
+        card.DashboardClicked += c => App.OpenDashboard(c.JobId);
         cards[id] = card;
         Cards.Children.Insert(Math.Min(index, Cards.Children.Count), card);
         return card;
@@ -199,7 +220,7 @@ public sealed partial class MiniWindow : Window
 
     /// <summary>Every card is a finished job without errors, and nothing waits for the user.</summary>
     bool CanAutoClose =>
-        !pointerInside && countdown is null &&
+        App.Settings.CloseWhenDone && !pointerInside && countdown is null &&
         Cards.Children.All(c => c is JobCard { IsFinished: true, HasErrors: false }) &&
         (Cards.Children.Count > 0 || !ProblemBar.IsOpen);
 

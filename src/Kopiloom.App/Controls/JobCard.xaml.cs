@@ -27,7 +27,7 @@ public sealed partial class JobCard : UserControl
 
     public bool HasErrors => Last is { Status: JobStatus.DoneWithErrors } or { Error: not null };
 
-    public event Action<JobCard>? PauseClicked, ResumeClicked, CancelClicked, RetryClicked, Dismissed, SizeMayHaveChanged;
+    public event Action<JobCard>? PauseClicked, ResumeClicked, CancelClicked, RetryClicked, Dismissed, SizeMayHaveChanged, DashboardClicked;
 
     internal void Update(JobSnapshot s)
     {
@@ -120,6 +120,8 @@ public sealed partial class JobCard : UserControl
     }
 
     void OnRetryClick(object sender, RoutedEventArgs e) => RetryClicked?.Invoke(this);
+
+    void OnDashboardClick(object sender, RoutedEventArgs e) => DashboardClicked?.Invoke(this);
 
     void OnCloseClick(object sender, RoutedEventArgs e)
     {

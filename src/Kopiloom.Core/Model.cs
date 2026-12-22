@@ -117,3 +117,13 @@ public sealed class ItemRecord
 
     public bool IsFinal => State is ItemState.Done or ItemState.Failed or ItemState.Skipped;
 }
+
+/// <summary>Notes the engine leaves on finished items. Stored in the journal and matched by the dashboard's
+/// queries: add notes, do not reword these.</summary>
+public static class ItemNotes
+{
+    public const string AlreadyThere = "Already at the destination.";
+    public const string SourceChanged = "The source file changed while it was copied; the copy may not match its latest version.";
+    public const string FolderKept = "The source folder was not removed because it still has files that were not moved.";
+    public const string SkippedByUser = "Skipped by the user.";
+}

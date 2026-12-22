@@ -22,23 +22,34 @@ sealed class JobManager : IDisposable
     }
 
     readonly Journal journal;
+    readonly JournalQueries queries;
     readonly KeepAwake keepAwake;
     readonly EngineSettings settings;
+    readonly AgentSettings userSettings;
     readonly Lock sync = new();
     readonly Dictionary<long, Running> running = [];
     readonly List<long> queued = [];
     readonly Dictionary<long, string> errors = [];
     readonly Dictionary<long, JobProgress> idleProgress = [];
     readonly Dictionary<long, DateTime> finishedAt = [];
+    /// <summary>Jobs added with "Add to queue", and the jobs each must wait for.</summary>
+    readonly Dictionary<long, HashSet<long>> waitsFor = [];
+    /// <summary>Totals of finished jobs, which change only when a job is retried, skipped or removed.</summary>
+    readonly Dictionary<long, ItemTotals> finishedTotals = [];
     readonly Timer speedTimer;
 
-    public JobManager(Journal journal, KeepAwake keepAwake, EngineSettings settings)
+    public JobManager(Journal journal, JournalQueries queries, KeepAwake keepAwake, EngineSettings settings, AgentSettings userSettings)
     {
         this.journal = journal;
+        this.queries = queries;
         this.keepAwake = keepAwake;
         this.settings = settings;
+        this.userSettings = userSettings;
+        userSettings.Changed += () => { lock (sync) UpdateKeepAwakeLocked(); };
         speedTimer = new Timer(_ => SampleSpeeds(), null, 250, 250);
     }
+
+    void UpdateKeepAwakeLocked() => keepAwake.Set(running.Count > 0 && userSettings.Current.KeepAwake);
 
     public int RunningCount { get { lock (sync) return running.Count; } }
 
@@ -69,11 +80,12 @@ sealed class JobManager : IDisposable
             if (!File.Exists(source) && !Directory.Exists(source))
                 throw new ArgumentException($"Source not found: {source}");
 
+        var defaults = userSettings.Current;
         var spec = new JobSpec(Snapshots.FromProtocol(request.Operation), sources, Path.GetFullPath(request.Destination), new JobOptions
         {
-            Workers = request.Workers ?? (sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
-            Verify = request.Verify,
-            Conflict = Snapshots.FromProtocol(request.Conflict),
+            Workers = request.Workers ?? defaults.DefaultWorkers ?? (sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
+            Verify = request.Verify ?? defaults.VerifyByDefault,
+            Conflict = Snapshots.FromProtocol(request.Conflict ?? defaults.DefaultConflict),
         });
 
         long id;
@@ -83,6 +95,8 @@ sealed class JobManager : IDisposable
             var existing = journal.FindUnfinished(spec);
             continued = existing is not null;
             id = existing?.Id ?? journal.CreateJob(spec);
+            if (request.AfterOthers && !running.ContainsKey(id) && !queued.Contains(id))
+                waitsFor[id] = [.. running.Keys.Concat(queued).Where(other => other != id)];
         }
         Log.Write($"Job {id}: {(continued ? "continued" : "created")}, {spec.Operation} {string.Join(", ", sources)} to {spec.Destination}.");
         Enqueue(id);
@@ -104,6 +118,7 @@ sealed class JobManager : IDisposable
                 foreach (long q in queued.Where(q => id is null || q == id).ToList())
                 {
                     queued.Remove(q);
+                    waitsFor.Remove(q);
                     journal.SetJobState(q, JobState.Paused);
                     idleProgress.Remove(q);
                 }
@@ -142,6 +157,7 @@ sealed class JobManager : IDisposable
                 return;
             }
             queued.Remove(id);
+            waitsFor.Remove(id);
             idleProgress.Remove(id);
         }
         var job = journal.GetJob(id) ?? throw new ArgumentException($"There is no job {id}.");
@@ -151,15 +167,52 @@ sealed class JobManager : IDisposable
         Log.Write($"Job {id}: cancelled.");
     }
 
-    public void Retry(long id, JobConflict? conflict)
+    public void Retry(long id, JobConflict? conflict, IReadOnlyList<long>? itemIds = null)
+    {
+        EnsureNotRunning(id, "retry");
+        int count = journal.ResetFailed(id, conflict is { } c ? Snapshots.FromProtocol(c) : null, itemIds);
+        Log.Write($"Job {id}: retrying {count} failed item(s).");
+        Rerun(id);
+    }
+
+    public void Skip(long id, IReadOnlyList<long>? itemIds)
+    {
+        EnsureNotRunning(id, "skip files of");
+        int count = journal.SkipFailed(id, itemIds);
+        Log.Write($"Job {id}: skipped {count} failed item(s).");
+        Rerun(id);
+    }
+
+    void EnsureNotRunning(long id, string action)
     {
         lock (sync)
-            if (running.ContainsKey(id)) throw new InvalidOperationException($"Job {id} is running; retry it when it has finished.");
+            if (running.ContainsKey(id)) throw new InvalidOperationException($"Job {id} is running; {action} it when it has finished or is paused.");
         if (journal.GetJob(id) is null) throw new ArgumentException($"There is no job {id}.");
-        int count = journal.ResetFailed(id, conflict is { } c ? Snapshots.FromProtocol(c) : null);
-        Log.Write($"Job {id}: retrying {count} failed item(s).");
-        lock (sync) idleProgress.Remove(id);
+    }
+
+    void Rerun(long id)
+    {
+        lock (sync)
+        {
+            idleProgress.Remove(id);
+            finishedTotals.Remove(id);
+            finishedAt.Remove(id);
+        }
         Enqueue(id);
+    }
+
+    /// <summary>Deletes finished jobs from the journal.</summary>
+    public int Remove(IReadOnlyList<long> ids)
+    {
+        int count = journal.RemoveFinished(ids);
+        lock (sync)
+            foreach (long id in ids)
+            {
+                finishedTotals.Remove(id);
+                finishedAt.Remove(id);
+            }
+        Log.Write($"Removed {count} finished job(s) from the list.");
+        return count;
     }
 
     /// <summary>Stops every running job and waits for each to save its state.</summary>
@@ -170,6 +223,7 @@ sealed class JobManager : IDisposable
         lock (sync)
         {
             queued.Clear();
+            waitsFor.Clear();
             foreach (var r in running.Values)
             {
                 r.Reason = keepActive ? StopReason.Shutdown : StopReason.Pause;
@@ -203,14 +257,27 @@ sealed class JobManager : IDisposable
                     queued.Remove(id);
                     continue;
                 }
-                var keys = KeysOf(job);
-                if (running.Values.Any(r => r.Keys.Overlaps(keys))) continue;
+                if (BlockerLocked(id, job) is not null) continue;
                 queued.Remove(id);
+                waitsFor.Remove(id);
+                var keys = KeysOf(job);
                 idleProgress.Remove(id);
                 StartRunner(job, keys);
             }
-            keepAwake.Set(running.Count > 0);
+            UpdateKeepAwakeLocked();
         }
+    }
+
+    /// <summary>The job a queued job waits for: an earlier job it was queued after, or a running job on the same disk or server.</summary>
+    long? BlockerLocked(long id, JobRecord job)
+    {
+        if (waitsFor.TryGetValue(id, out var before))
+        {
+            before.RemoveWhere(other => !running.ContainsKey(other) && !queued.Contains(other));
+            if (before.Count > 0) return before.Min();
+        }
+        var keys = KeysOf(job);
+        return running.Values.FirstOrDefault(r => r.Keys.Overlaps(keys))?.Job.Id;
     }
 
     static HashSet<string> KeysOf(JobRecord job)
@@ -305,10 +372,48 @@ sealed class JobManager : IDisposable
 
     public List<FailedItem> Errors(long id) => Snapshots.Errors(journal, id);
 
+    /// <summary>Every job in the journal, with its file and byte counts.</summary>
     public List<JobInfo> List()
     {
+        var jobs = journal.ListJobs();
+        Dictionary<long, ItemTotals>? all = null;
+        bool needQuery;
+        lock (sync) needQuery = jobs.Any(j => !running.ContainsKey(j.Id) && (j.IsUnfinished || !finishedTotals.ContainsKey(j.Id)));
+        // Outside the lock: on a large journal the query takes a moment.
+        if (needQuery) all = queries.AllTotals();
+
         lock (sync)
-            return [.. journal.ListJobs().Select(j => Snapshots.Info(j, StatusLocked(j)))];
+            return [.. jobs.Select(j =>
+            {
+                ItemTotals totals;
+                if (running.TryGetValue(j.Id, out var r)) totals = Snapshots.Totals(r.Runner.Progress);
+                else if (!j.IsUnfinished && finishedTotals.TryGetValue(j.Id, out var cached)) totals = cached;
+                else
+                {
+                    totals = all?.GetValueOrDefault(j.Id) ?? ItemTotals.Empty;
+                    if (!j.IsUnfinished) finishedTotals[j.Id] = totals;
+                }
+                return Snapshots.Info(j, StatusLocked(j), totals);
+            })];
+    }
+
+    public JobDetails Details(long id)
+    {
+        var job = journal.GetJob(id) ?? throw new ArgumentException($"There is no job {id}.");
+        JobInfo info;
+        lock (sync)
+            info = running.TryGetValue(id, out var r)
+                ? Snapshots.Info(job, JobStatus.Running, Snapshots.Totals(r.Runner.Progress))
+                : Snapshots.Info(job, StatusLocked(job), queries.Totals(id));
+        return Snapshots.Details(job, info, queries);
+    }
+
+    public ItemsResponse Items(ListItemsRequest request)
+    {
+        var job = journal.GetJob(request.JobId) ?? throw new ArgumentException($"There is no job {request.JobId}.");
+        var (items, total) = queries.Items(job.Id, Snapshots.FromProtocol(request.Filter), request.Search,
+            Math.Max(0, request.Offset), Math.Clamp(request.Limit, 1, 5000));
+        return new ItemsResponse([.. items.Select(i => Snapshots.ToProtocol(job, i))], total);
     }
 
     JobStatus StatusLocked(JobRecord job) =>
@@ -334,7 +439,12 @@ sealed class JobManager : IDisposable
                 }
                 if (!idleProgress.TryGetValue(job.Id, out var progress))
                     idleProgress[job.Id] = progress = Snapshots.ProgressFromJournal(journal, job.Id);
-                list.Add(Snapshots.Create(job, progress, StatusLocked(job), 0, errors.GetValueOrDefault(job.Id)));
+                var status = StatusLocked(job);
+                list.Add(Snapshots.Create(job, progress, status, 0, errors.GetValueOrDefault(job.Id)) with
+                {
+                    QueuedBehind = status == JobStatus.Queued ? BlockerLocked(job.Id, job) : null,
+                    AfterOthers = waitsFor.ContainsKey(job.Id),
+                });
             }
             return list;
         }
