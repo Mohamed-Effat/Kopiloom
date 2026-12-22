@@ -1,0 +1,825 @@
+using System.IO.Hashing;
+using System.Threading.Channels;
+
+namespace Kopiloom.Core;
+
+/// <summary>Runs one job from the journal until it finishes, is paused, or the disk fills up.</summary>
+/// <remarks>
+/// The journal records a step only after the step is on disk, and a step that destroys data
+/// (deleting a source file) starts only after the record of the step before it is committed.
+/// After any interruption, <see cref="RunAsync"/> on the same job finds a state it can finish from.
+/// </remarks>
+public sealed class JobRunner : IDisposable
+{
+    public const string PartSuffix = ".kopiloom-part";
+
+    const FileAttributes CopiedAttributes = FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System
+        | FileAttributes.Archive | FileAttributes.NotContentIndexed;
+
+    readonly Journal journal;
+    readonly JobRecord job;
+    readonly EngineSettings settings;
+    readonly JournalWriter writer;
+    readonly LargeFileCopier large;
+    readonly CancellationTokenSource stop = new();
+    readonly NetworkGate gate;
+    readonly Channel<ItemRecord> queue = Channel.CreateUnbounded<ItemRecord>();
+    readonly Dictionary<(int, string), ItemRecord> byKey = [];
+    readonly List<ItemRecord> dirs = [];
+    readonly HashSet<string> createdDirs = new(StringComparer.OrdinalIgnoreCase);
+    readonly Lock sync = new();
+    long nextId;
+    int outstanding;
+    int scanDone;
+    volatile bool diskFull;
+    SimulatedCrashException? crash;
+
+    public JobProgress Progress { get; } = new();
+
+    public long JobId => job.Id;
+
+    public JobRunner(Journal journal, long jobId, EngineSettings? settings = null)
+    {
+        this.journal = journal;
+        this.settings = settings ?? new EngineSettings();
+        job = journal.GetJob(jobId) ?? throw new ArgumentException($"There is no job {jobId} in the journal.", nameof(jobId));
+        writer = new JournalWriter(journal);
+        large = new LargeFileCopier(this.settings);
+        gate = new NetworkGate(this.settings, Progress, Roots, stop.Token);
+    }
+
+    /// <summary>Paths that must answer for the job to go on: each source, and the drive or share of the
+    /// destination, which exists before the destination folder is created.</summary>
+    IEnumerable<string> Roots() =>
+        job.Sources.Where(s => s.Rename != RenameState.Renamed).Select(s => s.Path)
+            .Append(Path.GetPathRoot(job.Destination) ?? job.Destination);
+
+    /// <returns>The state the job is left in.</returns>
+    /// <exception cref="SimulatedCrashException">A test crash point was hit; nothing more was written.</exception>
+    public async Task<JobState> RunAsync(CancellationToken cancel)
+    {
+        using var lockHandle = AcquireJobLock();
+        using var link = cancel.Register(stop.Cancel);
+        try
+        {
+            return await RunLockedAsync(stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested && crash is null)
+        {
+            await writer.Flush().ConfigureAwait(false);
+            journal.SetJobState(job.Id, JobState.Paused);
+            return JobState.Paused;
+        }
+    }
+
+    async Task<JobState> RunLockedAsync(CancellationToken ct)
+    {
+        journal.SetJobState(job.Id, JobState.Active);
+        Validate();
+
+        nextId = journal.MaxItemId();
+        foreach (var item in journal.LoadItems(job.Id))
+        {
+            byKey[(item.SourceIndex, item.Rel)] = item;
+            Progress.Load(item);
+            if (item.IsDir) dirs.Add(item);
+            else if (!item.IsFinal) Enqueue(item);
+        }
+        Progress.ScanComplete = job.ScanComplete;
+
+        await WaitForRootsAsync(ct).ConfigureAwait(false);
+        Directory.CreateDirectory(job.Destination);
+        if (job.Operation == Operation.Move)
+            await RenameWherePossibleAsync().ConfigureAwait(false);
+
+        var workers = Enumerable.Range(0, Math.Max(1, job.Options.Workers)).Select(_ => Task.Run(() => WorkerAsync(ct))).ToList();
+        var scan = Task.Run(() => ScanAsync(ct));
+        var all = workers.Append(scan).ToList();
+        try { await Task.WhenAll(all).ConfigureAwait(false); }
+        catch { }
+
+        if (crash is not null) throw crash;
+
+        var fault = all.Where(t => t.IsFaulted).Select(t => t.Exception!.InnerException!).FirstOrDefault(e => e is not OperationCanceledException);
+        if (fault is not null || diskFull || ct.IsCancellationRequested)
+        {
+            await writer.Flush().ConfigureAwait(false);
+            var paused = diskFull ? JobState.PausedDiskFull : JobState.Paused;
+            journal.SetJobState(job.Id, paused);
+            if (fault is not null) throw fault;
+            return paused;
+        }
+
+        FinishDirectories();
+        await writer.Flush().ConfigureAwait(false);
+        var final = Progress.FailedItems > 0 ? JobState.DoneWithErrors : JobState.Done;
+        journal.SetJobState(job.Id, final);
+        return final;
+    }
+
+    IDisposable AcquireJobLock()
+    {
+        string name = $@"Local\Kopiloom-job-{(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(journal.Path):x8}-{job.Id}";
+        var semaphore = new Semaphore(1, 1, name);
+        if (!semaphore.WaitOne(0))
+        {
+            semaphore.Dispose();
+            throw new InvalidOperationException($"Job {job.Id} is already running in another process.");
+        }
+        return new Releaser(semaphore);
+    }
+
+    sealed class Releaser(Semaphore semaphore) : IDisposable
+    {
+        public void Dispose()
+        {
+            semaphore.Release();
+            semaphore.Dispose();
+        }
+    }
+
+    void Validate()
+    {
+        foreach (var source in job.Sources)
+        {
+            if (IsInside(job.Destination, source.Path))
+                throw new InvalidOperationException($"The destination {job.Destination} is inside the source {source.Path}.");
+            if (string.Equals(Path.Combine(job.Destination, source.Leaf), source.Path, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{source.Path} is already in {job.Destination}.");
+        }
+    }
+
+    static bool IsInside(string path, string folder) =>
+        path.Equals(folder, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+
+    async Task WaitForRootsAsync(CancellationToken ct)
+    {
+        if (gate.FirstUnreachable() is null) return;
+        gate.ReportUnreachable();
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    // ---- Paths ----
+
+    static string SourcePath(JobSource source, ItemRecord item) =>
+        item.Rel.Length == 0 ? source.Path : Path.Combine(source.Path, item.Rel);
+
+    string TargetPath(JobSource source, ItemRecord item)
+    {
+        string root = Path.Combine(job.Destination, source.Leaf);
+        string target = item.Rel.Length == 0 ? root : Path.Combine(root, item.Rel);
+        return item.TargetName is null ? target : Path.Combine(Path.GetDirectoryName(target)!, item.TargetName);
+    }
+
+    string Display(ItemRecord item)
+    {
+        string leaf = job.Sources[item.SourceIndex].Leaf;
+        return item.Rel.Length == 0 ? leaf : leaf + "\\" + item.Rel;
+    }
+
+    // ---- Moving by rename ----
+
+    async Task RenameWherePossibleAsync()
+    {
+        foreach (var source in job.Sources)
+        {
+            if (source.Rename is RenameState.Renamed or RenameState.NotPossible) continue;
+            string target = Path.Combine(job.Destination, source.Leaf);
+            bool sourceThere = Scanner.Stat(source.Path) is not null;
+            bool targetThere = Scanner.Stat(target) is not null;
+
+            if (source.Rename == RenameState.Renaming)
+            {
+                if (!sourceThere && targetThere) await SetRenameAsync(source, RenameState.Renamed).ConfigureAwait(false);
+                else if (sourceThere && !targetThere) await RenameAsync(source, target).ConfigureAwait(false);
+                else await SetRenameAsync(source, RenameState.NotPossible).ConfigureAwait(false);
+                continue;
+            }
+
+            bool possible = settings.AllowRename && sourceThere && !targetThere
+                && !byKey.Keys.Any(k => k.Item1 == source.Index)
+                && Native.VolumeOf(source.Path) is { } a && Native.VolumeOf(job.Destination) is { } b
+                && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            if (possible) await RenameAsync(source, target).ConfigureAwait(false);
+            else await SetRenameAsync(source, RenameState.NotPossible).ConfigureAwait(false);
+        }
+    }
+
+    async Task RenameAsync(JobSource source, string target)
+    {
+        await SetRenameAsync(source, RenameState.Renaming).ConfigureAwait(false);
+        try
+        {
+            Native.Rename(source.Path, target, replace: false);
+            await SetRenameAsync(source, RenameState.Renamed).ConfigureAwait(false);
+        }
+        catch (IOException)
+        {
+            await SetRenameAsync(source, RenameState.NotPossible).ConfigureAwait(false);
+        }
+    }
+
+    Task SetRenameAsync(JobSource source, RenameState state)
+    {
+        source.Rename = state;
+        return writer.Execute((c, tx) =>
+        {
+            using var cmd = c.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = "UPDATE job_sources SET rename_state = $state WHERE job_id = $job AND idx = $idx";
+            cmd.Parameters.AddWithValue("$state", (int)state);
+            cmd.Parameters.AddWithValue("$job", job.Id);
+            cmd.Parameters.AddWithValue("$idx", source.Index);
+            cmd.ExecuteNonQuery();
+        }, urgent: true);
+    }
+
+    // ---- Scanning ----
+
+    async Task ScanAsync(CancellationToken ct)
+    {
+        try
+        {
+            if (!job.ScanComplete)
+            {
+                foreach (var source in job.Sources.Where(s => s.Rename != RenameState.Renamed))
+                    await ScanSourceAsync(source, ct).ConfigureAwait(false);
+                _ = writer.Execute((c, tx) =>
+                {
+                    using var cmd = c.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "UPDATE jobs SET scan_complete = 1 WHERE id = $job";
+                    cmd.Parameters.AddWithValue("$job", job.Id);
+                    cmd.ExecuteNonQuery();
+                });
+                Progress.ScanComplete = true;
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref scanDone, 1);
+            if (Volatile.Read(ref outstanding) == 0) queue.Writer.TryComplete();
+        }
+    }
+
+    async Task ScanSourceAsync(JobSource source, CancellationToken ct)
+    {
+        ScanEntry? root;
+        while ((root = Scanner.Stat(source.Path)) is null)
+        {
+            gate.ReportUnreachable();
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            await Task.Delay(settings.ProbeMinDelay, ct).ConfigureAwait(false);
+        }
+
+        if (!root.Value.IsDir)
+        {
+            Add(source, "", root.Value);
+            return;
+        }
+
+        var rootItem = Add(source, "", root.Value);
+        var stack = new Stack<(string Rel, ItemRecord Item)>();
+        stack.Push(("", rootItem));
+        while (stack.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (rel, dirItem) = stack.Pop();
+            List<ScanEntry> entries;
+            try
+            {
+                entries = Scanner.List(SourcePath(source, dirItem));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                int code = Win32Errors.CodeOf(e);
+                if (Win32Errors.IsNetwork(code) || gate.FirstUnreachable() is not null)
+                {
+                    gate.ReportUnreachable();
+                    await gate.WaitAsync(ct).ConfigureAwait(false);
+                    stack.Push((rel, dirItem));
+                    continue;
+                }
+                Fail(dirItem, $"Could not list this folder: {e.Message}");
+                Progress.Finished(dirItem);
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
+                string childRel = rel.Length == 0 ? entry.Name : rel + "\\" + entry.Name;
+                if (entry.IsDir && entry.IsReparsePoint)
+                    Add(source, childRel, entry, ItemState.Skipped, "A junction or symbolic link to a folder; not followed.");
+                else if (entry.IsDir)
+                    stack.Push((childRel, Add(source, childRel, entry)));
+                else
+                    Add(source, childRel, entry);
+            }
+        }
+    }
+
+    ItemRecord Add(JobSource source, string rel, ScanEntry entry, ItemState state = ItemState.Pending, string? note = null)
+    {
+        if (byKey.TryGetValue((source.Index, rel), out var existing)) return existing;
+        var item = new ItemRecord
+        {
+            Id = Interlocked.Increment(ref nextId),
+            SourceIndex = source.Index,
+            Rel = rel,
+            IsDir = entry.IsDir,
+            Size = entry.Size,
+            LastWriteTicks = entry.LastWriteTicks,
+            CreationTicks = entry.CreationTicks,
+            Attributes = entry.Attributes,
+            State = state,
+            Note = note,
+        };
+        byKey[(source.Index, rel)] = item;
+        _ = writer.Insert(job.Id, item);
+        if (item.IsDir)
+        {
+            lock (sync) dirs.Add(item);
+        }
+        else
+        {
+            Progress.AddTotal(1, item.Size);
+            if (state == ItemState.Pending) Enqueue(item);
+            else Progress.Finished(item);
+        }
+        return item;
+    }
+
+    // ---- Workers ----
+
+    void Enqueue(ItemRecord item)
+    {
+        Interlocked.Increment(ref outstanding);
+        queue.Writer.TryWrite(item);
+    }
+
+    void Finish(ItemRecord item)
+    {
+        Progress.Finished(item);
+        if (Interlocked.Decrement(ref outstanding) == 0 && Volatile.Read(ref scanDone) == 1)
+            queue.Writer.TryComplete();
+    }
+
+    async Task WorkerAsync(CancellationToken ct)
+    {
+        await foreach (var item in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            Progress.SetCurrent(item.Id, Display(item));
+            try
+            {
+                await ProcessFileAsync(item, ct).ConfigureAwait(false);
+                Finish(item);
+            }
+            catch (SimulatedCrashException e)
+            {
+                crash ??= e;
+                writer.Abandon();
+                stop.Cancel();
+                throw;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                HandleFailure(item, e, ct);
+            }
+            finally
+            {
+                Progress.ClearCurrent(item.Id);
+            }
+        }
+    }
+
+    void HandleFailure(ItemRecord item, Exception e, CancellationToken ct)
+    {
+        int code = Win32Errors.CodeOf(e);
+        if (Win32Errors.IsNetwork(code) || (Win32Errors.IsNotFound(code) && gate.FirstUnreachable() is not null))
+        {
+            gate.ReportUnreachable();
+            queue.Writer.TryWrite(item);
+            return;
+        }
+
+        if (Win32Errors.IsDiskFull(code))
+        {
+            long free = Native.FreeBytes(job.Destination) ?? 0;
+            Progress.DiskFullNeeds = Math.Max(0, Progress.TotalBytes - Progress.DoneBytes - free);
+            diskFull = true;
+            stop.Cancel();
+            return;
+        }
+
+        item.Attempts++;
+        item.Error = e.Message;
+        if (item.Attempts < settings.MaxAttempts)
+        {
+            _ = writer.Update(item);
+            _ = RetryLaterAsync(item, ct);
+            return;
+        }
+
+        item.State = ItemState.Failed;
+        TryDelete(PartOf(item));
+        _ = writer.Update(item);
+        Finish(item);
+    }
+
+    async Task RetryLaterAsync(ItemRecord item, CancellationToken ct)
+    {
+        try { await Task.Delay(settings.RetryDelay * item.Attempts, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return; }
+        queue.Writer.TryWrite(item);
+    }
+
+    string PartOf(ItemRecord item) => TargetPath(job.Sources[item.SourceIndex], item) + PartSuffix;
+
+    void Crash(CrashPoint point, ItemRecord item) => settings.Crash?.Hit(point, item);
+
+    // ---- One file ----
+
+    async Task ProcessFileAsync(ItemRecord item, CancellationToken ct)
+    {
+        var source = job.Sources[item.SourceIndex];
+        string src = SourcePath(source, item);
+
+        if (item.State is ItemState.Pending or ItemState.Copying)
+        {
+            await CopyToPlacedAsync(item, source, src, ct).ConfigureAwait(false);
+            if (item.IsFinal) return;
+        }
+
+        if (item.State == ItemState.Placed && job.Options.Verify)
+        {
+            await VerifyAsync(item, src, TargetPath(source, item), ct).ConfigureAwait(false);
+            if (item.State is ItemState.Pending) throw new IOException("The copy at the destination did not match the source; it will be copied again.");
+        }
+
+        if (item.State is ItemState.Placed or ItemState.Verified)
+        {
+            if (job.Operation == Operation.Move)
+            {
+                DeleteSource(item, source, src);
+            }
+            else
+            {
+                item.State = ItemState.Done;
+                _ = writer.Update(item);
+            }
+        }
+    }
+
+    async Task CopyToPlacedAsync(ItemRecord item, JobSource source, string src, CancellationToken ct)
+    {
+        string dst = TargetPath(source, item);
+        string part = dst + PartSuffix;
+        var info = new FileInfo(src);
+
+        if (!info.Exists)
+        {
+            if (gate.FirstUnreachable() is not null)
+                throw new IOException("The source cannot be reached.", unchecked((int)0x80070000) | Win32Errors.BadNetPath);
+            if (item.State == ItemState.Copying && !File.Exists(part) && Matches(dst, item.Size, item.LastWriteTicks))
+            {
+                await MarkPlacedAsync(item).ConfigureAwait(false);
+                return;
+            }
+            TryDelete(part);
+            Fail(item, "The source file no longer exists.");
+            return;
+        }
+
+        long size = info.Length, lastWrite = info.LastWriteTimeUtc.Ticks;
+
+        if (item.State == ItemState.Copying && !File.Exists(part) && File.Exists(dst))
+        {
+            if (size == item.Size && lastWrite == item.LastWriteTicks && Matches(dst, size, lastWrite))
+            {
+                await MarkPlacedAsync(item).ConfigureAwait(false);
+                return;
+            }
+            item.Durable = 0;
+        }
+
+        if (item.State == ItemState.Pending)
+        {
+            if (Directory.Exists(dst))
+            {
+                Fail(item, "A folder with this name is already at the destination.");
+                return;
+            }
+            var existing = new FileInfo(dst);
+            if (existing.Exists)
+            {
+                if (existing.Length == size && existing.LastWriteTimeUtc.Ticks == lastWrite)
+                {
+                    if (job.Operation == Operation.Move)
+                    {
+                        await MarkPlacedAsync(item).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        item.State = ItemState.Skipped;
+                        item.Note = "Already at the destination.";
+                        _ = writer.Update(item);
+                    }
+                    return;
+                }
+                switch (job.Options.Conflict)
+                {
+                    case ConflictPolicy.Ask:
+                        Fail(item, "A different file with this name is already at the destination.");
+                        return;
+                    case ConflictPolicy.Skip:
+                        Skip(item, "A different file with this name was already at the destination; it was kept.");
+                        return;
+                    case ConflictPolicy.OverwriteIfOlder when existing.LastWriteTimeUtc.Ticks >= lastWrite:
+                        Skip(item, "The file at the destination is the same age or newer; it was kept.");
+                        return;
+                    case ConflictPolicy.KeepBoth:
+                        item.TargetName = FreeName(dst);
+                        dst = TargetPath(source, item);
+                        part = dst + PartSuffix;
+                        break;
+                }
+            }
+        }
+
+        if (size != item.Size || lastWrite != item.LastWriteTicks)
+        {
+            item.Size = size;
+            item.LastWriteTicks = lastWrite;
+            item.Durable = 0;
+        }
+        item.CreationTicks = info.CreationTimeUtc.Ticks;
+        item.Attributes = info.Attributes;
+        item.State = ItemState.Copying;
+        _ = writer.Update(item);
+        EnsureDirectory(Path.GetDirectoryName(dst)!);
+
+        bool isLarge = false;
+        for (int changes = 0; ; changes++)
+        {
+            isLarge = item.Size >= settings.LargeFileThreshold;
+            try
+            {
+                if (isLarge) await CopyLargeAsync(item, src, part, ct).ConfigureAwait(false);
+                else CopySmall(item, src, part);
+            }
+            catch (SourceChangedException) when (changes + 1 < settings.MaxChangedRetries)
+            {
+                Restart(item, info);
+                continue;
+            }
+
+            info.Refresh();
+            if (info.Exists && (info.Length != item.Size || info.LastWriteTimeUtc.Ticks != item.LastWriteTicks))
+            {
+                if (changes + 1 < settings.MaxChangedRetries)
+                {
+                    Restart(item, info);
+                    continue;
+                }
+                if (job.Operation == Operation.Move)
+                {
+                    TryDelete(part);
+                    Fail(item, "The source file kept changing while it was copied, so it was not moved.");
+                    return;
+                }
+                item.Note = "The source file changed while it was copied; the copy may not match its latest version.";
+            }
+            break;
+        }
+
+        if (isLarge) File.SetAttributes(part, Copied(item.Attributes));
+
+        Crash(CrashPoint.BeforeRename, item);
+        bool replace = job.Options.Conflict is ConflictPolicy.Overwrite or ConflictPolicy.OverwriteIfOlder;
+        if (replace && File.Exists(dst)) ClearReadOnly(dst);
+        Native.Rename(part, dst, replace);
+        Crash(CrashPoint.AfterRename, item);
+        await MarkPlacedAsync(item).ConfigureAwait(false);
+        Crash(CrashPoint.AfterPlacedRecord, item);
+    }
+
+    void Restart(ItemRecord item, FileInfo info)
+    {
+        info.Refresh();
+        item.Size = info.Exists ? info.Length : item.Size;
+        item.LastWriteTicks = info.Exists ? info.LastWriteTimeUtc.Ticks : item.LastWriteTicks;
+        item.Durable = 0;
+        Progress.SetFileBytes(item, 0);
+        _ = writer.Update(item);
+    }
+
+    async Task CopyLargeAsync(ItemRecord item, string src, string part, CancellationToken ct)
+    {
+        long start = item.Durable > 0 && File.Exists(part) && new FileInfo(part).Length >= item.Durable ? item.Durable : 0;
+        if (start == 0) TryDelete(part);
+        item.Durable = start;
+        Progress.SetFileBytes(item, start);
+        await large.CopyAsync(src, part, item.Size, start,
+            new DateTime(item.CreationTicks, DateTimeKind.Utc), new DateTime(item.LastWriteTicks, DateTimeKind.Utc),
+            async durable =>
+            {
+                item.Durable = durable;
+                await writer.Update(item, urgent: true).ConfigureAwait(false);
+                Crash(CrashPoint.AfterCheckpoint, item);
+            },
+            n => Progress.AddFileBytes(item, n), ct).ConfigureAwait(false);
+    }
+
+    void CopySmall(ItemRecord item, string src, string part)
+    {
+        TryDelete(part);
+        Progress.SetFileBytes(item, 0);
+        File.Copy(src, part, overwrite: false);
+        File.SetCreationTimeUtc(part, new DateTime(item.CreationTicks, DateTimeKind.Utc));
+        Progress.AddFileBytes(item, item.Size);
+    }
+
+    async Task MarkPlacedAsync(ItemRecord item)
+    {
+        item.State = ItemState.Placed;
+        item.Durable = 0;
+        var record = writer.Update(item, urgent: job.Operation == Operation.Move);
+        if (job.Operation == Operation.Move) await record.ConfigureAwait(false);
+    }
+
+    async Task VerifyAsync(ItemRecord item, string src, string dst, CancellationToken ct)
+    {
+        if (!File.Exists(src)) return;
+        if (await HashAsync(src, ct).ConfigureAwait(false) == await HashAsync(dst, ct).ConfigureAwait(false))
+        {
+            item.State = ItemState.Verified;
+            var record = writer.Update(item, urgent: job.Operation == Operation.Move);
+            if (job.Operation == Operation.Move) await record.ConfigureAwait(false);
+            return;
+        }
+        ClearReadOnly(dst);
+        File.Delete(dst);
+        item.State = ItemState.Pending;
+        item.Durable = 0;
+        Progress.SetFileBytes(item, 0);
+    }
+
+    static async Task<ulong> HashAsync(string path, CancellationToken ct)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var hash = new XxHash3();
+        await hash.AppendAsync(stream, ct).ConfigureAwait(false);
+        return hash.GetCurrentHashAsUInt64();
+    }
+
+    void DeleteSource(ItemRecord item, JobSource source, string src)
+    {
+        var info = new FileInfo(src);
+        if (!info.Exists)
+        {
+            if (gate.FirstUnreachable() is not null)
+                throw new IOException("The source cannot be reached.", unchecked((int)0x80070000) | Win32Errors.BadNetPath);
+        }
+        else if (info.Length != item.Size || info.LastWriteTimeUtc.Ticks != item.LastWriteTicks)
+        {
+            string dst = TargetPath(source, item);
+            ClearReadOnly(dst);
+            File.Delete(dst);
+            item.State = ItemState.Pending;
+            item.Durable = 0;
+            Progress.SetFileBytes(item, 0);
+            _ = writer.Update(item);
+            throw new IOException("The source file changed after it was copied; it will be copied again.");
+        }
+        else
+        {
+            ClearReadOnly(src);
+            File.Delete(src);
+            Crash(CrashPoint.AfterSourceDelete, item);
+        }
+        item.State = ItemState.Done;
+        _ = writer.Update(item);
+    }
+
+    void Fail(ItemRecord item, string error)
+    {
+        item.State = ItemState.Failed;
+        item.Error = error;
+        _ = writer.Update(item);
+    }
+
+    void Skip(ItemRecord item, string note)
+    {
+        item.State = ItemState.Skipped;
+        item.Note = note;
+        _ = writer.Update(item);
+    }
+
+    // ---- Directories ----
+
+    /// <summary>Creates every directory, then sets their times and attributes; for a move, removes
+    /// source directories that are left empty, deepest first.</summary>
+    void FinishDirectories()
+    {
+        List<ItemRecord> todo;
+        lock (sync) todo = [.. dirs.Where(d => d.State == ItemState.Pending).OrderBy(d => Depth(d.Rel))];
+
+        foreach (var dir in todo)
+        {
+            try { Directory.CreateDirectory(TargetPath(job.Sources[dir.SourceIndex], dir)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Fail(dir, e.Message); Progress.Finished(dir); }
+        }
+
+        foreach (var dir in todo.Where(d => d.State == ItemState.Pending).Reverse())
+        {
+            var source = job.Sources[dir.SourceIndex];
+            string target = TargetPath(source, dir);
+            try
+            {
+                Directory.SetCreationTimeUtc(target, new DateTime(dir.CreationTicks, DateTimeKind.Utc));
+                Directory.SetLastWriteTimeUtc(target, new DateTime(dir.LastWriteTicks, DateTimeKind.Utc));
+                if ((dir.Attributes & CopiedAttributes) is var a && a != 0) File.SetAttributes(target, a);
+                if (job.Operation == Operation.Move)
+                {
+                    try { Directory.Delete(SourcePath(source, dir), recursive: false); }
+                    catch (IOException) when (Directory.Exists(SourcePath(source, dir)))
+                    {
+                        dir.Note = "The source folder was not removed because it still has files that were not moved.";
+                    }
+                }
+                dir.State = ItemState.Done;
+                _ = writer.Update(dir);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Fail(dir, e.Message);
+                Progress.Finished(dir);
+            }
+        }
+    }
+
+    static int Depth(string rel) => rel.Length == 0 ? 0 : rel.Count(c => c == '\\') + 1;
+
+    // ---- Helpers ----
+
+    void EnsureDirectory(string directory)
+    {
+        lock (sync)
+            if (createdDirs.Contains(directory)) return;
+        Directory.CreateDirectory(directory);
+        lock (sync) createdDirs.Add(directory);
+    }
+
+    static bool Matches(string path, long size, long lastWriteTicks)
+    {
+        var info = new FileInfo(path);
+        return info.Exists && info.Length == size && info.LastWriteTimeUtc.Ticks == lastWriteTicks;
+    }
+
+    static FileAttributes Copied(FileAttributes attributes) =>
+        (attributes & CopiedAttributes) is var a && a == 0 ? FileAttributes.Normal : a;
+
+    static string FreeName(string path)
+    {
+        string directory = Path.GetDirectoryName(path)!;
+        string name = Path.GetFileNameWithoutExtension(path);
+        string extension = Path.GetExtension(path);
+        for (int i = 2; ; i++)
+        {
+            string candidate = Path.Combine(directory, $"{name} ({i}){extension}");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate) && !File.Exists(candidate + PartSuffix))
+                return Path.GetFileName(candidate);
+        }
+    }
+
+    static void ClearReadOnly(string path)
+    {
+        var info = new FileInfo(path);
+        if (info.Exists && info.IsReadOnly) info.IsReadOnly = false;
+    }
+
+    static void TryDelete(string path)
+    {
+        try
+        {
+            ClearReadOnly(path);
+            File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    public void Dispose()
+    {
+        writer.Dispose();
+        large.Dispose();
+        stop.Dispose();
+    }
+}
