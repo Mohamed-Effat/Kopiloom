@@ -84,7 +84,7 @@ Pending ─► Copying(durable offset) ─► Placed ─► Verified ─► Sour
 
 ### How one file is copied
 
-1. Write to a hidden `<name>.kopiloom-part` file in the destination folder. A half-copied file never sits
+1. Write to a `<name>.kopiloom-part` file in the destination folder. A half-copied file never sits
    under its real name. That is the problem the prototype left in `AoE3DE\Game\Art` when it was stopped.
 2. For files at or above the large-file threshold (16 MB to start with), every 64 MB or 5 seconds, call
    `FlushFileBuffers` on the destination, then record the durable offset in the journal.
@@ -148,15 +148,16 @@ overwrite, overwrite if older, keep both (the new one becomes `name (2).ext`), a
   `FILE_FLAG_NO_BUFFERING` and preallocated to the final size. Several reads of 4 MB aligned buffers are
   kept in flight, overlapped with writes. Because these files are copied by the app's own code, it knows
   exactly how many bytes are durable, so they resume from an offset.
-- **Small files** use `CopyFile2` into the part file. The kernel copies the data and its streams.
-  Restarting a small file after a crash costs almost nothing, so it needs no offset.
-- **Same server.** When the source and the destination are on the same SMB server, everything goes through
-  `CopyFile2`, so the server copies the data itself (copy offload) without sending it through this PC.
-- **Parallel workers.** The default is 8 when the source is a network share and 4 for an SSD. When the
-  source and the destination are the same spinning disk, it is 1. A spinning disk is detected with
-  `IOCTL_STORAGE_QUERY_PROPERTY` (seek penalty). The count can be changed per job.
-- **Folders are listed while copying starts.** The scan reads each folder in one batched call
-  (`GetFileInformationByHandleEx` with `FileIdExtdDirectoryInfo`), which saves round trips on SMB. Copying
+- **Small files** use `File.Copy` (Windows `CopyFileEx`) into the part file, which copies the data, the
+  attributes and the last-write time. Restarting a small file after a crash costs almost nothing, so it
+  needs no offset.
+- **Same server (later).** When the source and the destination are on the same SMB server, `CopyFile2`
+  would let the server copy the data itself (copy offload) without sending it through this PC.
+- **Parallel workers.** The default is 8 when a source is a network share and 4 otherwise. The count can be
+  changed per job. Using 1 when the source and the destination are the same spinning disk, detected with
+  `IOCTL_STORAGE_QUERY_PROPERTY` (seek penalty), is not built yet.
+- **Folders are listed while copying starts.** The scan uses .NET's directory enumeration, which returns
+  each entry's size, times and attributes from the listing, so no file is opened during the scan. Copying
   starts with the first files found, and the full total, which the ETA needs, arrives as the scan finishes.
 - **Journal writes are batched**, one transaction about every 250 ms. Progress goes to the UI at most four
   times a second.
@@ -172,8 +173,18 @@ The finished engine must at least match robocopy on the two real runs:
 | ContraXRemastered-Master: 255,441 files, 149 GB, mostly small | 1 h 29 min (about 28 MB/s) | Same time or less |
 | SteamLibrary: 6,608 files, 237 GB, mostly over 1 GB | About 50 MB/s measured on the network | Same rate or faster |
 
-The Steam library is only read for benchmarks: a short sample timed against robocopy on a few games,
-never the whole library.
+The Steam libraries are off limits for tests and benchmarks, so the large-file target is checked with
+other large files on Neo-PC.
+
+**Results so far** (Milestone 1, 8 workers each, from `\\Neo-PC` to this PC's SSD, while a Steam download
+shared the network; robocopy ran before and after Kopiloom, so both had the same cache advantage):
+
+| Data | Robocopy (first / third run) | Kopiloom (second run) |
+|---|---|---|
+| `ContraXRemastered-Master\rea`: 5,502 small files, 0.27 GB | 17.7 s / 10.1 s | 11.0 s |
+| `ContraXRemastered-Master\ContraX-Source`: 3 files, 2.37 GB | 84.3 s / 78.1 s | 56.8 s |
+
+Every copy matched the source in file count and bytes.
 
 ## User interface
 
@@ -317,16 +328,17 @@ docs\                 plans, decisions, architecture, releasing
 
 ### Milestone 1: the engine, headless
 
-- [ ] Win32 interop: long paths (`\\?\`), reparse points not followed, `CopyFile2`, unbuffered and
-  overlapped I/O
-- [ ] Journal schema and batched writer
-- [ ] Scanner that lists folders and streams rows into the journal
-- [ ] Copy pipeline for large files and the `CopyFile2` path for small files, both writing part files
-- [ ] File state machine, resume rules from the recovery table, source-changed check
-- [ ] Move: across volumes (copy, then delete) and within a volume (rename)
-- [ ] Network-wait state with probing, retry policy, error list
-- [ ] Fault-injection tests for every row of the recovery table
-- [ ] `kopiloom copy`/`kopiloom move` working in-process (before the agent exists), to replace the prototype
+- [x] Win32 interop: long paths, reparse points not followed, unbuffered and overlapped I/O
+- [x] Journal schema and batched writer
+- [x] Scanner that lists folders and streams rows into the journal
+- [x] Copy pipeline for large files and the `File.Copy` path for small files, both writing part files
+- [x] File state machine, resume rules from the recovery table, source-changed check
+- [x] Move: across volumes (copy, then delete) and within a volume (rename)
+- [x] Network-wait state with probing, retry policy, error list
+- [x] Fault-injection tests for every row of the recovery table
+- [x] `kopiloom copy`/`kopiloom move` working in-process (before the agent exists), to replace the prototype
+- [x] First real test from `\\Neo-PC`, with robocopy for comparison
+- [ ] Automated process-kill harness (one kill and resume of a 2.2 GB copy has passed by hand)
 
 ### Milestone 2: the agent
 
@@ -366,16 +378,18 @@ docs\                 plans, decisions, architecture, releasing
 - [ ] C++ `IExplorerCommand` handler; Windows 11 top-level entries (needs a code-signing certificate)
 - [ ] Verification pass after a job, like the robocopy `/L` compare that caught the four changed files
 - [ ] Bandwidth limit
+- [ ] One worker when the source and the destination are the same spinning disk
+- [ ] Copy offload with `CopyFile2` when the source and the destination are on the same SMB server
 
 ## Testing
 
 **The first real test is a copy from `\\Neo-PC` to this PC**, as soon as Milestone 1 can copy headless.
 `D:\Games\SteamLibrary` on this PC is a live Steam library and is never a test destination.
 
-- **Fault injection (automated).** Core takes its file system through an interface. A test wrapper fails
-  or "crashes" (throws and drops all in-memory state) at a chosen step. Each row of the recovery table has
-  a test that crashes at that point, resumes, and checks that the destination matches the source and that
-  a Move left no source file and lost no data.
+- **Fault injection (automated).** The engine calls a test hook (`ICrashPoints`) at each step. A test makes
+  it throw at a chosen point, which stops the run at once and drops journal records not yet committed, as
+  a crash would. Each row of the recovery table has a test that crashes at that point, resumes, and checks
+  that the destination matches the source and that a Move left no source file and lost no data.
 - **Process kill (automated).** A harness starts real copy and move jobs on a generated tree of mixed file
   sizes. It kills the agent at random moments, a hundred times per run, then resumes each time and compares
   both trees by hash.

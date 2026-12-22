@@ -11,6 +11,11 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   On the dev PC, `vswhere.exe` is not on PATH, and the publish fails with "'vswhere.exe' is not recognized".
   Put it on PATH for the command first:
   `$env:Path = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer;$env:Path"`
+- `dotnet test tests\Kopiloom.Core.Tests -c Release --blame-hang-timeout 60s` runs the engine tests, including
+  one crash-and-resume test per row of the plan's recovery table. Keep the hang timeout: an engine bug
+  usually shows up as a job that never finishes.
+- `kopiloom.exe` keeps its journal in `%AppData%\Kopiloom\journal.db`. Set `KOPILOOM_JOURNAL` to another
+  path for manual tests so they do not mix with real jobs.
 - `tests\Kopiloom.Bench` (`kopiloom-bench.exe`) times robocopy or Kopiloom on one tree and checks the copy.
   It writes each run into a new folder under `--dest` and appends to `bench-results.csv`; it never deletes.
 
