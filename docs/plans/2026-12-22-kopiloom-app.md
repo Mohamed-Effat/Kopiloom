@@ -1,4 +1,4 @@
-# Mover: a resumable copy and move app for Windows
+# Kopiloom: a resumable copy and move app for Windows
 
 - Date: 2026-12-22
 - Status: Draft
@@ -24,7 +24,7 @@ benchmarks in [Performance targets](#performance-targets).
 | Part | Technology | Why |
 |---|---|---|
 | Copy engine | C# on .NET 10, calling Win32 directly (`LibraryImport`) | Copy speed is limited by the disks and the network, not the language. Direct Win32 calls give unbuffered and overlapped I/O, and pooled aligned buffers keep the hot path free of allocations. |
-| Background agent and `mover.exe` CLI | .NET 10 compiled with NativeAOT | Starts in tens of milliseconds and uses little memory. Explorer starts the CLI on every right-click action. |
+| Background agent and `kopiloom.exe` CLI | .NET 10 compiled with NativeAOT | Starts in tens of milliseconds and uses little memory. Explorer starts the CLI on every right-click action. |
 | Journal | SQLite (`Microsoft.Data.Sqlite`) in WAL mode | Crash-safe transactions without writing our own log format. Batched commits easily keep up with hundreds of thousands of files. |
 | UI | WinUI 3, unpackaged and self-contained, same setup as Co-op Warrior | Modern Fluent look (Mica, light and dark) and a stack that is already known to work. It runs in its own process, so a busy window can never slow a copy. |
 | Installer and updates | Velopack 1.2.x with `GithubSource`, same as Co-op Warrior | One per-user Setup.exe with no admin prompt, and small delta updates. |
@@ -40,11 +40,11 @@ language and a foreign-function layer without measurably speeding up work that w
 ### Processes
 
 ```
-Explorer right-click ──► mover.exe (CLI, NativeAOT) ──┐
-                                                      │  named pipe (\\.\pipe\Mover-<user SID>)
-Mover.App (WinUI 3: small window, dashboard) ◄────────┤
+Explorer right-click ──► kopiloom.exe (CLI, NativeAOT) ──┐
+                                                      │  named pipe (\\.\pipe\Kopiloom-<user SID>)
+Kopiloom.App (WinUI 3: small window, dashboard) ◄────────┤
                                                       ▼
-                     Mover.Agent (NativeAOT): runs every job, owns the journal, shows the tray icon
+                     Kopiloom.Agent (NativeAOT): runs every job, owns the journal, shows the tray icon
 ```
 
 - **The agent does all the copying.** It runs per user, starts at logon (`HKCU\...\Run`), and keeps
@@ -54,12 +54,12 @@ Mover.App (WinUI 3: small window, dashboard) ◄────────┤
   install.
 - **The UI is a client.** Closing or crashing it does not affect a running job. It starts on demand and
   exits a few minutes after its last window closes.
-- **`mover.exe` passes the request to the agent and exits.** If the agent is not running, the CLI starts it.
+- **`kopiloom.exe` passes the request to the agent and exits.** If the agent is not running, the CLI starts it.
 
 ### Data locations
 
-- Program: `%LocalAppData%\Mover\current` (Velopack replaces this folder on every update).
-- Journal, settings and logs: `%AppData%\Mover`. Never the program folder.
+- Program: `%LocalAppData%\Kopiloom\current` (Velopack replaces this folder on every update).
+- Journal, settings and logs: `%AppData%\Kopiloom`. Never the program folder.
 
 ## Correctness
 
@@ -84,7 +84,7 @@ Pending ─► Copying(durable offset) ─► Placed ─► Verified ─► Sour
 
 ### How one file is copied
 
-1. Write to a hidden `<name>.mover-part` file in the destination folder. A half-copied file never sits
+1. Write to a hidden `<name>.kopiloom-part` file in the destination folder. A half-copied file never sits
    under its real name. That is the problem the prototype left in `AoE3DE\Game\Art` when it was stopped.
 2. For files at or above the large-file threshold (16 MB to start with), every 64 MB or 5 seconds, call
    `FlushFileBuffers` on the destination, then record the durable offset in the journal.
@@ -245,12 +245,12 @@ appear under "Show more options".
   `Directory\Background\shell`), so no admin is needed. Velopack's install hook adds the entries and its
   uninstall hook removes them.
 - Entries on files and folders:
-  - **Mover: Copy to…** and **Mover: Move to…** open the small window with a destination picker and the
+  - **Kopiloom: Copy to…** and **Kopiloom: Move to…** open the small window with a destination picker and the
     recent destinations.
-  - **Mover: Copy** and **Mover: Cut** remember the selection for a later paste.
-- Entry on a folder or its background: **Mover: Paste here**, which starts the job.
+  - **Kopiloom: Copy** and **Kopiloom: Cut** remember the selection for a later paste.
+- Entry on a folder or its background: **Kopiloom: Paste here**, which starts the job.
 - **Selecting many items.** For a classic menu entry, Explorer starts the command once per selected item.
-  `mover.exe` sends each item to the agent, and the agent gathers the items that arrive within about
+  `kopiloom.exe` sends each item to the agent, and the agent gathers the items that arrive within about
   300 ms into one job.
 - **Later:** a C++ `IExplorerCommand` handler receives the whole selection in one call. On Windows 11,
   together with a sparse package, it puts the entries in the top-level menu. The sparse package must be
@@ -258,13 +258,13 @@ appear under "Show more options".
 
 ## CLI
 
-`mover.exe` is what Explorer calls, and it is also useful for scripts and tests:
+`kopiloom.exe` is what Explorer calls, and it is also useful for scripts and tests:
 
 ```
-mover copy <source>... <destination> [--verify] [--workers N] [--conflict skip|overwrite|older|keep-both] [--wait]
-mover move <source>... <destination> [...]
-mover jobs                      # list jobs and their state
-mover pause|resume|cancel <id>
+kopiloom copy <source>... <destination> [--verify] [--workers N] [--conflict skip|overwrite|older|keep-both] [--wait]
+kopiloom move <source>... <destination> [...]
+kopiloom jobs                      # list jobs and their state
+kopiloom pause|resume|cancel <id>
 ```
 
 ## Installer, updates and releases
@@ -280,8 +280,8 @@ The same setup as Co-op Warrior. Its files to copy and adapt:
 
 The release details:
 
-- `vpk pack` produces `Mover-win-Setup.exe`, a portable zip, and full and delta packages.
-- `Mover.App` is the main exe. Its `Program.Main` calls `VelopackApp.Build().Run()` before WinUI starts,
+- `vpk pack` produces `Kopiloom-win-Setup.exe`, a portable zip, and full and delta packages.
+- `Kopiloom.App` is the main exe. Its `Program.Main` calls `VelopackApp.Build().Run()` before WinUI starts,
   and it carries the install, update and uninstall hooks. The hooks register and remove the Explorer
   entries and the logon entry, and stop the agent before an update or an uninstall.
 - All three executables ship in the one package. Velopack replaces them together.
@@ -293,13 +293,13 @@ The release details:
 ## Repository layout
 
 ```
-src\Mover.Core\       engine: scan, copy pipeline, journal, Win32 interop. No UI, no pipe.
-src\Mover.Protocol\   pipe messages, shared by agent, CLI and UI (source-generated JSON, AOT-safe)
-src\Mover.Agent\      NativeAOT host: job scheduler, pipe server, tray icon, logon resume
-src\Mover.Cli\        NativeAOT mover.exe
-src\Mover.App\        WinUI 3: small window, dashboard, settings, Velopack entry point
-tests\Mover.Core.Tests\   unit tests and fault-injection tests
-tests\Mover.Bench\        benchmark harness against robocopy
+src\Kopiloom.Core\       engine: scan, copy pipeline, journal, Win32 interop. No UI, no pipe.
+src\Kopiloom.Protocol\   pipe messages, shared by agent, CLI and UI (source-generated JSON, AOT-safe)
+src\Kopiloom.Agent\      NativeAOT host: job scheduler, pipe server, tray icon, logon resume
+src\Kopiloom.Cli\        NativeAOT kopiloom.exe
+src\Kopiloom.App\        WinUI 3: small window, dashboard, settings, Velopack entry point
+tests\Kopiloom.Core.Tests\   unit tests and fault-injection tests
+tests\Kopiloom.Bench\        benchmark harness against robocopy
 tools\release\        Release.ps1
 prototype\            the robocopy script this started from
 docs\                 plans, decisions, architecture, releasing
@@ -313,7 +313,7 @@ docs\                 plans, decisions, architecture, releasing
 - [x] Install the .NET 10 SDK
 - [ ] Solution and empty projects, `Directory.Build.props` (nullable, warnings as errors, AOT analyzers on
   for Core, Protocol, Agent and Cli)
-- [ ] Benchmark harness that times robocopy and Mover on the same tree
+- [ ] Benchmark harness that times robocopy and Kopiloom on the same tree
 
 ### Milestone 1: the engine, headless
 
@@ -326,7 +326,7 @@ docs\                 plans, decisions, architecture, releasing
 - [ ] Move: across volumes (copy, then delete) and within a volume (rename)
 - [ ] Network-wait state with probing, retry policy, error list
 - [ ] Fault-injection tests for every row of the recovery table
-- [ ] `mover copy`/`mover move` working in-process (before the agent exists), to replace the prototype
+- [ ] `kopiloom copy`/`kopiloom move` working in-process (before the agent exists), to replace the prototype
 
 ### Milestone 2: the agent
 
@@ -394,7 +394,5 @@ docs\                 plans, decisions, architecture, releasing
 
 ## Open questions
 
-- **Name.** "Mover" is a working name. It shows in the Explorer menu, the installer and the GitHub repo, so
-  it is easiest to change before Milestone 5.
 - **Code-signing certificate.** Without one, Windows SmartScreen warns about Setup.exe for an unknown
   publisher, as it does for Co-op Warrior, and the Windows 11 top-level menu is not possible.
