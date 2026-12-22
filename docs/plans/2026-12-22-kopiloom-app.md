@@ -176,15 +176,16 @@ The finished engine must at least match robocopy on the two real runs:
 The Steam libraries are off limits for tests and benchmarks, so the large-file target is checked with
 other large files on Neo-PC.
 
-**Results so far** (Milestone 1, 8 workers each, from `\\Neo-PC` to this PC's SSD, while a Steam download
-shared the network; robocopy ran before and after Kopiloom, so both had the same cache advantage):
+**Results so far** (Milestone 1, 8 workers each, from `\\Neo-PC` to this PC's SSD with nothing else on the
+network; the tools took turns, so each had the same cache advantage):
 
-| Data | Robocopy (first / third run) | Kopiloom (second run) |
+| Data | Robocopy (1st / 3rd run) | Kopiloom (2nd / 4th run) |
 |---|---|---|
-| `ContraXRemastered-Master\rea`: 5,502 small files, 0.27 GB | 17.7 s / 10.1 s | 11.0 s |
-| `ContraXRemastered-Master\ContraX-Source`: 3 files, 2.37 GB | 84.3 s / 78.1 s | 56.8 s |
+| `ContraXRemastered-Master\rea`: 5,502 small files, 0.27 GB | 25.0 / 27.4 MB/s | 26.1 / 25.0 MB/s |
+| `ContraXRemastered-Master\ContraX-Source`: 3 files, 2.37 GB | 28.2 / 29.0 MB/s | 41.2 / 43.7 MB/s |
 
-Every copy matched the source in file count and bytes.
+Every copy matched the source in file count and bytes. Small files are level with robocopy; large files
+are about 50% faster.
 
 ## User interface
 
@@ -338,9 +339,11 @@ docs\                 plans, decisions, architecture, releasing
 - [x] Fault-injection tests for every row of the recovery table
 - [x] `kopiloom copy`/`kopiloom move` working in-process (before the agent exists), to replace the prototype
 - [x] First real test from `\\Neo-PC`, with robocopy for comparison
-- [ ] Automated process-kill harness (one kill and resume of a 2.2 GB copy has passed by hand)
+- [x] Automated process-kill harness: 100 kills of the agent mid-job, for a copy and a move, lost nothing
 
 ### Milestone 2: the agent
+
+Detailed in [2026-12-22-milestone-2-agent.md](2026-12-22-milestone-2-agent.md).
 
 - [ ] Agent host with single-instance mutex, pipe server and protocol
 - [ ] Job scheduler: queue by physical disk, pause, resume, cancel

@@ -48,6 +48,41 @@ static partial class Native
     public static long? FreeBytes(string directory) =>
         GetDiskFreeSpaceEx(directory, out ulong free, out _, out _) ? (long)free : null;
 
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafeFileHandle CreateFile(string name, uint access, uint share, nint security, uint disposition, uint flags, nint template);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool DeviceIoControl(SafeFileHandle device, uint code, void* input, uint inputSize,
+        void* output, uint outputSize, out uint returned, nint overlapped);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct StorageDeviceNumber
+    {
+        public uint DeviceType, DeviceNumber, PartitionNumber;
+    }
+
+    /// <summary>Names the physical disk or server a path is on, so jobs that share one can be queued.</summary>
+    /// <returns><c>\\server</c> for a network path, <c>disk:N</c> for a local disk, or <c>volume:X</c>
+    /// when the disk cannot be read.</returns>
+    public static unsafe string DiskKey(string path)
+    {
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\" + path[2..].Split('\\')[0].ToLowerInvariant();
+
+        string volume = VolumeOf(path) ?? Path.GetPathRoot(path) ?? path;
+        const uint FILE_SHARE_READ_WRITE = 3, OPEN_EXISTING = 3, IOCTL_STORAGE_GET_DEVICE_NUMBER = 0x2D1080;
+        // Opening a volume with no access rights needs no admin, and is enough for this query.
+        using var device = CreateFile(@"\\.\" + volume.TrimEnd('\\'), 0, FILE_SHARE_READ_WRITE, 0, OPEN_EXISTING, 0, 0);
+        if (!device.IsInvalid)
+        {
+            StorageDeviceNumber number;
+            if (DeviceIoControl(device, IOCTL_STORAGE_GET_DEVICE_NUMBER, null, 0, &number, (uint)sizeof(StorageDeviceNumber), out _, 0))
+                return "disk:" + number.DeviceNumber;
+        }
+        return "volume:" + volume.ToLowerInvariant();
+    }
+
     /// <summary>Adds the <c>\\?\</c> prefix so calls made here are not limited to 260 characters.</summary>
     static string LongPath(string path) =>
         path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path
@@ -83,4 +118,10 @@ public static class Win32Errors
     public static bool IsNotFound(int code) => code is FileNotFound or PathNotFound;
 
     public static bool IsDiskFull(int code) => code is DiskFull or HandleDiskFull;
+}
+
+public static class Disks
+{
+    /// <inheritdoc cref="Native.DiskKey"/>
+    public static string KeyOf(string path) => Native.DiskKey(path);
 }

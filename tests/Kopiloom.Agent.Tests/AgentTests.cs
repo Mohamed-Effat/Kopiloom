@@ -1,0 +1,198 @@
+using System.Text.Json;
+using Kopiloom.Core.Tests;
+using Kopiloom.Protocol;
+using Xunit.Abstractions;
+
+namespace Kopiloom.Agent.Tests;
+
+public sealed class ProtocolTests
+{
+    public static TheoryData<Message> Messages() =>
+    [
+        new StartJobRequest(JobOperation.Move, [@"\\server\share\a", @"C:\b"], @"D:\dest", 8, true, JobConflict.KeepBoth) { Id = 3 },
+        new ListJobsRequest { Id = 1 },
+        new PauseRequest(null),
+        new RetryRequest(5, JobConflict.Overwrite),
+        new WatchRequest(7),
+        new ErrorResponse("Source not found") { Id = 9 },
+        new StartJobResponse(12, true),
+        new JobsResponse([new JobInfo(1, JobOperation.Copy, ["a"], "b", JobStatus.Queued, DateTime.UtcNow, null)]),
+        new SnapshotEvent([new JobSnapshot { Id = 2, Operation = JobOperation.Copy, Sources = ["a"], Destination = "b", Status = JobStatus.Running,
+            TotalBytes = 10, DoneBytes = 4, WaitingFor = @"\\server\share", Current = ["a\\x.bin"] }]),
+    ];
+
+    [Theory]
+    [MemberData(nameof(Messages))]
+    public void Every_message_survives_a_round_trip(Message message)
+    {
+        string json = JsonSerializer.Serialize(message, ProtocolJson.Default.Message);
+        var back = JsonSerializer.Deserialize(json, ProtocolJson.Default.Message)!;
+
+        Assert.Equal(message.GetType(), back.GetType());
+        Assert.Equal(json, JsonSerializer.Serialize(back, ProtocolJson.Default.Message));
+    }
+}
+
+public sealed class AgentTests : IDisposable
+{
+    readonly TempFolder temp = new();
+    readonly ITestOutputHelper output;
+    readonly AgentHost agent;
+    readonly string src, dst;
+
+    public AgentTests(ITestOutputHelper output)
+    {
+        this.output = output;
+        agent = new AgentHost(temp);
+        src = temp.Sub("src");
+        dst = temp.Sub("dst");
+    }
+
+    public void Dispose()
+    {
+        agent.Dispose();
+        temp.Dispose();
+    }
+
+    /// <summary>Small files and a few large ones, so a kill often lands inside a large file.</summary>
+    void MakeSource(int largeFiles = 4, int largeSize = 48 << 20)
+    {
+        for (int i = 0; i < 200; i++) Tree.Write(src, $@"d{i % 10}\f{i}.bin", 1000 + i * 37);
+        for (int i = 0; i < largeFiles; i++) Tree.Write(src, $"large{i}.bin", largeSize + i * 4321);
+    }
+
+    [Fact]
+    public async Task A_copy_through_the_agent_finishes_and_matches()
+    {
+        MakeSource();
+        var expected = Tree.Snapshot(src);
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+
+        var started = await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst));
+        var job = await AgentHost.WaitForAsync(client, started.JobId, AgentHost.Finished);
+
+        Assert.Equal(JobStatus.Done, job.Status);
+        Tree.AssertSame(expected, Path.Combine(dst, "src"));
+    }
+
+    [Fact]
+    public async Task Watching_a_job_streams_snapshots_until_it_is_done()
+    {
+        MakeSource();
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+        var snapshots = new List<JobSnapshot>();
+        var done = new TaskCompletionSource();
+        client.Snapshot += e =>
+        {
+            lock (snapshots) snapshots.AddRange(e.Jobs);
+            if (e.Jobs.Any(j => j.IsFinished)) done.TrySetResult();
+        };
+
+        var started = await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst));
+        await client.RequestAsync<OkResponse>(new WatchRequest(started.JobId));
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(60));
+
+        lock (snapshots)
+        {
+            Assert.All(snapshots, s => Assert.Equal(started.JobId, s.Id));
+            Assert.Equal(JobStatus.Done, snapshots[^1].Status);
+            Assert.Equal(snapshots[^1].TotalBytes, snapshots[^1].DoneBytes);
+        }
+    }
+
+    [Fact]
+    public async Task Pause_then_resume_finishes_and_cancel_removes_part_files()
+    {
+        MakeSource(largeFiles: 6, largeSize: 96 << 20);
+        var expected = Tree.Snapshot(src);
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+
+        long id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst, Workers: 2))).JobId;
+        await Task.Delay(150);
+        await client.RequestAsync<OkResponse>(new PauseRequest(id));
+        await AgentHost.WaitForAsync(client, id, s => s is JobStatus.Paused || AgentHost.Finished(s));
+        await client.RequestAsync<OkResponse>(new ResumeRequest(id));
+        Assert.Equal(JobStatus.Done, (await AgentHost.WaitForAsync(client, id, AgentHost.Finished)).Status);
+        Tree.AssertSame(expected, Path.Combine(dst, "src"));
+
+        string dst2 = temp.Sub("dst2");
+        long second = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst2, Workers: 2))).JobId;
+        await Task.Delay(150);
+        await client.RequestAsync<OkResponse>(new CancelRequest(second));
+        Assert.Equal(JobStatus.Cancelled, (await AgentHost.WaitForAsync(client, second, AgentHost.Finished)).Status);
+        Assert.Empty(Directory.Exists(dst2) ? Directory.EnumerateFiles(dst2, "*" + Core.JobRunner.PartSuffix, SearchOption.AllDirectories) : []);
+    }
+
+    [Fact]
+    public async Task Jobs_on_the_same_disk_run_one_after_another()
+    {
+        MakeSource(largeFiles: 4, largeSize: 96 << 20);
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+
+        long first = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], temp.Sub("a"), Workers: 1))).JobId;
+        long second = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], temp.Sub("b"), Workers: 1))).JobId;
+        var jobs = (await client.RequestAsync<JobsResponse>(new ListJobsRequest())).Jobs;
+
+        Assert.Equal(JobStatus.Queued, jobs.Single(j => j.Id == second).Status);
+        Assert.Equal(JobStatus.Done, (await AgentHost.WaitForAsync(client, first, AgentHost.Finished)).Status);
+        Assert.Equal(JobStatus.Done, (await AgentHost.WaitForAsync(client, second, AgentHost.Finished)).Status);
+    }
+
+    [Fact]
+    public async Task A_missing_source_is_refused()
+    {
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+
+        var e = await Assert.ThrowsAsync<AgentException>(() =>
+            client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [temp.Sub("nothing-here")], dst)));
+        Assert.Contains("Source not found", e.Message);
+    }
+
+    /// <summary>The kill harness: kills the agent at random moments, starts it again each time, and checks
+    /// the job finishes by itself with the destination matching the source. Set <c>KOPILOOM_KILLS</c> for
+    /// a longer run.</summary>
+    [Theory]
+    [InlineData(JobOperation.Copy)]
+    [InlineData(JobOperation.Move)]
+    public async Task Killing_the_agent_again_and_again_loses_nothing(JobOperation operation)
+    {
+        int kills = int.TryParse(Environment.GetEnvironmentVariable("KOPILOOM_KILLS"), out int k) ? k : 8;
+        // About one large file per two kills, so the job is still running when the later kills land.
+        MakeSource(largeFiles: Math.Max(4, kills / 2), largeSize: 64 << 20);
+        var expected = Tree.Snapshot(src);
+        var random = new Random(operation == JobOperation.Copy ? 1 : 2);
+
+        agent.Start();
+        long id;
+        using (var client = await agent.ConnectAsync())
+            id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(operation, [src], dst, Workers: 4))).JobId;
+
+        int killedWhileRunning = 0;
+        for (int i = 0; i < kills; i++)
+        {
+            await Task.Delay(random.Next(20, 250));
+            using (var client = await agent.ConnectAsync())
+            {
+                var job = (await client.RequestAsync<JobsResponse>(new ListJobsRequest())).Jobs.Single(j => j.Id == id);
+                if (AgentHost.Finished(job.Status)) break;
+            }
+            agent.Kill();
+            killedWhileRunning++;
+            agent.Start();
+        }
+
+        using (var client = await agent.ConnectAsync())
+            Assert.Equal(JobStatus.Done, (await AgentHost.WaitForAsync(client, id, AgentHost.Finished)).Status);
+
+        output.WriteLine($"{operation}: the agent was killed {killedWhileRunning} time(s) while the job ran.");
+        Assert.True(killedWhileRunning > 0, "The job finished before the first kill; make the source larger.");
+        Tree.AssertSame(expected, Path.Combine(dst, "src"));
+        Assert.Empty(Directory.EnumerateFiles(dst, "*" + Core.JobRunner.PartSuffix, SearchOption.AllDirectories));
+        if (operation == JobOperation.Move) Assert.False(Directory.Exists(src));
+    }
+}

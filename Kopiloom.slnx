@@ -9,6 +9,7 @@
     <Project Path="src/Kopiloom.Protocol/Kopiloom.Protocol.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Kopiloom.Agent.Tests/Kopiloom.Agent.Tests.csproj" />
     <Project Path="tests/Kopiloom.Bench/Kopiloom.Bench.csproj" />
     <Project Path="tests/Kopiloom.Core.Tests/Kopiloom.Core.Tests.csproj" />
   </Folder>

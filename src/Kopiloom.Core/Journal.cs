@@ -10,6 +10,7 @@ public sealed class Journal : IDisposable
     const int SchemaVersion = 1;
 
     readonly SqliteConnection connection;
+    readonly object sync = new();
 
     public string Path { get; }
 
@@ -97,7 +98,7 @@ public sealed class Journal : IDisposable
         tx.Commit();
     }
 
-    public long CreateJob(JobSpec spec)
+    long CreateJobLocked(JobSpec spec)
     {
         using var tx = connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
@@ -129,6 +130,17 @@ public sealed class Journal : IDisposable
         return id;
     }
 
+    public long CreateJob(JobSpec spec) { lock (sync) return CreateJobLocked(spec); }
+    public List<JobRecord> ListJobs() { lock (sync) return ListJobs(null); }
+    public JobRecord? GetJob(long id) { lock (sync) return ListJobs(id).FirstOrDefault(); }
+    public List<ItemRecord> LoadItems(long jobId) { lock (sync) return LoadItemsLocked(jobId); }
+
+    /// <summary>Puts failed items back to pending so the next run tries them again.</summary>
+    /// <returns>The number of items reset.</returns>
+    public int ResetFailed(long jobId, ConflictPolicy? conflict) { lock (sync) return ResetFailedLocked(jobId, conflict); }
+
+    public void SetJobState(long jobId, JobState state) { lock (sync) SetJobStateLocked(jobId, state); }
+
     public static string Normalize(string path) => System.IO.Path.GetFullPath(path).TrimEnd('\\') is { Length: > 2 } p ? p : System.IO.Path.GetFullPath(path);
 
     /// <summary>The newest unfinished job with the same operation, sources and destination.</summary>
@@ -144,9 +156,8 @@ public sealed class Journal : IDisposable
             .FirstOrDefault();
     }
 
-    public JobRecord? GetJob(long id) => ListJobs(id).FirstOrDefault();
 
-    public List<JobRecord> ListJobs() => ListJobs(null);
+    
 
     List<JobRecord> ListJobs(long? onlyId)
     {
@@ -186,7 +197,7 @@ public sealed class Journal : IDisposable
         return [.. jobs.Values];
     }
 
-    public List<ItemRecord> LoadItems(long jobId)
+    List<ItemRecord> LoadItemsLocked(long jobId)
     {
         var items = new List<ItemRecord>();
         using var cmd = connection.CreateCommand();
@@ -219,16 +230,21 @@ public sealed class Journal : IDisposable
         return items;
     }
 
-    public long MaxItemId()
+    /// <summary>The highest item id of a job. Each job's ids start at <c>jobId &lt;&lt; 32</c>, so jobs running
+    /// at the same time never pick the same id.</summary>
+    public long MaxItemId(long jobId)
     {
-        using var cmd = connection.CreateCommand();
-        cmd.CommandText = "SELECT IFNULL(MAX(id), 0) FROM items";
-        return (long)cmd.ExecuteScalar()!;
+        lock (sync)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT IFNULL(MAX(id), $base) FROM items WHERE job_id = $job";
+            cmd.Parameters.AddWithValue("$base", jobId << 32);
+            cmd.Parameters.AddWithValue("$job", jobId);
+            return (long)cmd.ExecuteScalar()!;
+        }
     }
 
-    /// <summary>Puts failed items back to pending so the next run tries them again.</summary>
-    /// <returns>The number of items reset.</returns>
-    public int ResetFailed(long jobId, ConflictPolicy? conflict)
+    int ResetFailedLocked(long jobId, ConflictPolicy? conflict)
     {
         using var tx = connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
@@ -250,7 +266,7 @@ public sealed class Journal : IDisposable
         return count;
     }
 
-    public void SetJobState(long jobId, JobState state)
+    void SetJobStateLocked(long jobId, JobState state)
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "UPDATE jobs SET state = $state, finished_utc = $finished WHERE id = $job";

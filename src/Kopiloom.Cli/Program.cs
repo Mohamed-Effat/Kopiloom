@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Kopiloom.Core;
+using Kopiloom.Protocol;
 
 namespace Kopiloom.Cli;
 
@@ -12,38 +13,36 @@ static class Program
           kopiloom copy <source>... <destination> [options]   Copy into the destination folder
           kopiloom move <source>... <destination> [options]   Move into the destination folder
           kopiloom jobs                                        List jobs
-          kopiloom resume <job>                                Continue an unfinished job
+          kopiloom watch <job>                                 Show a job's progress
+          kopiloom pause <job|all>                             Pause a job, or every job
+          kopiloom resume <job|all>                            Continue a paused or interrupted job
+          kopiloom cancel <job>                                Stop a job; finished files stay
           kopiloom retry <job> [--conflict <policy>]           Try a job's failed files again
           kopiloom errors <job>                                List a job's failed files
+          kopiloom autostart on|off                            Start Kopiloom at logon, resuming jobs
+          kopiloom agent stop                                  Pause every job and stop the agent
 
-        Options:
+        Options for copy and move:
           --workers <n>        Files copied at once (default 8 from a network share, 4 otherwise)
           --verify             Compare each copy with its source after copying
           --conflict <policy>  When the destination has a different file with the same name:
                                ask (default, leaves it failed), skip, overwrite, older, keep-both
+          --detach             Return once the job has started instead of showing its progress
+          --no-agent           Run the job in this window instead of the background agent
 
-        Each source is placed inside the destination folder. Running the same copy or move again
-        continues it. Ctrl+C pauses; resume it with the same command or "kopiloom resume <job>".
+        Each source is placed inside the destination folder. Jobs run in the Kopiloom agent, so closing
+        this window does not stop them; Ctrl+C only stops showing the progress. Running the same copy or
+        move again continues it.
         """;
 
-    enum Exit { Done = 0, DoneWithErrors = 1, Usage = 2, Paused = 3, DiskFull = 4, Failed = 5 }
+    enum Exit { Done = 0, DoneWithErrors = 1, Usage = 2, Paused = 3, DiskFull = 4, Failed = 5, StillRunning = 6 }
 
     static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         try
         {
-            return (int)(args.Length == 0 ? ShowUsage() : args[0].ToLowerInvariant() switch
-            {
-                "copy" => StartJob(Operation.Copy, args[1..]),
-                "move" => StartJob(Operation.Move, args[1..]),
-                "jobs" => ListJobs(),
-                "resume" => Resume(args[1..], retry: false),
-                "retry" => Resume(args[1..], retry: true),
-                "errors" => ListErrors(args[1..]),
-                "help" or "--help" or "-h" or "/?" => ShowUsage(Exit.Done),
-                _ => ShowUsage(),
-            });
+            return (int)RunAsync(args).GetAwaiter().GetResult();
         }
         catch (UsageException e)
         {
@@ -51,12 +50,29 @@ static class Program
             Console.Error.WriteLine("Run \"kopiloom help\" for the options.");
             return (int)Exit.Usage;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception e) when (e is AgentException or IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException)
         {
             Console.Error.WriteLine($"kopiloom: {e.Message}");
             return (int)Exit.Failed;
         }
     }
+
+    static Task<Exit> RunAsync(string[] args) => args.Length == 0 ? Task.FromResult(ShowUsage()) : args[0].ToLowerInvariant() switch
+    {
+        "copy" => StartJobAsync(JobOperation.Copy, args[1..]),
+        "move" => StartJobAsync(JobOperation.Move, args[1..]),
+        "jobs" => ListJobsAsync(),
+        "watch" => WithAgent(c => WatchAsync(c, JobId(args[1..]))),
+        "pause" => WithAgent(async c => { await c.RequestAsync<OkResponse>(new PauseRequest(JobIdOrAll(args[1..]))); Console.WriteLine("Paused."); return Exit.Done; }),
+        "resume" => ResumeAsync(args[1..]),
+        "cancel" => WithAgent(async c => { await c.RequestAsync<OkResponse>(new CancelRequest(JobId(args[1..]))); Console.WriteLine("Cancelled. Files already finished stay at the destination."); return Exit.Done; }),
+        "retry" => RetryAsync(args[1..]),
+        "errors" => WithAgent(c => ListErrorsAsync(c, JobId(args[1..]))),
+        "autostart" => Task.FromResult(Autostart(args[1..])),
+        "agent" when args.Length > 1 && args[1].Equals("stop", StringComparison.OrdinalIgnoreCase) => StopAgentAsync(),
+        "help" or "--help" or "-h" or "/?" => Task.FromResult(ShowUsage(Exit.Done)),
+        _ => Task.FromResult(ShowUsage()),
+    };
 
     sealed class UsageException(string message) : Exception(message);
 
@@ -66,12 +82,18 @@ static class Program
         return exit;
     }
 
-    static Exit StartJob(Operation operation, string[] args)
+    static async Task<Exit> WithAgent(Func<AgentClient, Task<Exit>> action)
+    {
+        using var client = await AgentProcess.ConnectOrStartAsync();
+        return await action(client);
+    }
+
+    static async Task<Exit> StartJobAsync(JobOperation operation, string[] args)
     {
         var paths = new List<string>();
         int? workers = null;
-        bool verify = false;
-        var conflict = ConflictPolicy.Ask;
+        bool verify = false, detach = false, noAgent = false;
+        var conflict = JobConflict.Ask;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i].ToLowerInvariant())
@@ -82,6 +104,8 @@ static class Program
                     break;
                 case "--verify": verify = true; break;
                 case "--conflict": conflict = ParseConflict(Next(args, ref i)); break;
+                case "--detach": detach = true; break;
+                case "--no-agent": noAgent = true; break;
                 case "--wait": break;
                 default:
                     if (args[i].StartsWith("--", StringComparison.Ordinal)) throw new UsageException($"Unknown option {args[i]}.");
@@ -97,117 +121,213 @@ static class Program
             if (!File.Exists(source) && !Directory.Exists(source))
                 throw new UsageException($"Source not found: {source}");
 
-        var options = new JobOptions
-        {
-            Workers = workers ?? (sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
-            Verify = verify,
-            Conflict = conflict,
-        };
-        var spec = new JobSpec(operation, sources, destination, options);
+        var request = new StartJobRequest(operation, sources, destination, workers, verify, conflict);
+        if (noAgent) return RunInProcess(request);
 
-        using var journal = new Journal(Journal.DefaultPath);
-        long id;
-        if (journal.FindUnfinished(spec) is { } unfinished)
-        {
-            id = unfinished.Id;
-            Console.WriteLine($"Continuing job {id}.");
-        }
-        else
-        {
-            id = journal.CreateJob(spec);
-            Console.WriteLine($"Started job {id}: {(operation == Operation.Copy ? "copy" : "move")} {string.Join(", ", sources)} to {destination}.");
-        }
-        return Run(journal, id);
+        using var client = await AgentProcess.ConnectOrStartAsync();
+        var started = await client.RequestAsync<StartJobResponse>(request);
+        Console.WriteLine(started.Continued
+            ? $"Continuing job {started.JobId}."
+            : $"Started job {started.JobId}: {operation.ToString().ToLowerInvariant()} {string.Join(", ", sources)} to {destination}.");
+        if (detach) return Exit.Done;
+        return await WatchAsync(client, started.JobId);
     }
 
-    static ConflictPolicy ParseConflict(string value) => value.ToLowerInvariant() switch
+    static JobConflict ParseConflict(string value) => value.ToLowerInvariant() switch
     {
-        "ask" => ConflictPolicy.Ask,
-        "skip" => ConflictPolicy.Skip,
-        "overwrite" => ConflictPolicy.Overwrite,
-        "older" => ConflictPolicy.OverwriteIfOlder,
-        "keep-both" => ConflictPolicy.KeepBoth,
+        "ask" => JobConflict.Ask,
+        "skip" => JobConflict.Skip,
+        "overwrite" => JobConflict.Overwrite,
+        "older" => JobConflict.OverwriteIfOlder,
+        "keep-both" => JobConflict.KeepBoth,
         _ => throw new UsageException($"Unknown conflict policy {value}."),
     };
 
     static string Next(string[] args, ref int i) =>
         ++i < args.Length ? args[i] : throw new UsageException($"{args[i - 1]} needs a value.");
 
-    static long JobIdArgument(string[] args) =>
+    static long JobId(string[] args) =>
         args.Length > 0 && long.TryParse(args[0], NumberStyles.None, CultureInfo.InvariantCulture, out long id)
             ? id : throw new UsageException("Give the job number, as \"kopiloom jobs\" lists it.");
 
-    static Exit Resume(string[] args, bool retry)
-    {
-        long id = JobIdArgument(args);
-        ConflictPolicy? conflict = null;
-        for (int i = 1; i < args.Length; i++)
-        {
-            if (retry && args[i].Equals("--conflict", StringComparison.OrdinalIgnoreCase)) conflict = ParseConflict(Next(args, ref i));
-            else throw new UsageException($"Unknown option {args[i]}.");
-        }
+    static long? JobIdOrAll(string[] args) =>
+        args.Length > 0 && args[0].Equals("all", StringComparison.OrdinalIgnoreCase) ? null : JobId(args);
 
-        using var journal = new Journal(Journal.DefaultPath);
-        var job = journal.GetJob(id) ?? throw new UsageException($"There is no job {id}.");
-        if (retry)
+    static async Task<Exit> ResumeAsync(string[] args)
+    {
+        long? id = JobIdOrAll(args);
+        using var client = await AgentProcess.ConnectOrStartAsync();
+        await client.RequestAsync<OkResponse>(new ResumeRequest(id));
+        if (id is null)
         {
-            int count = journal.ResetFailed(id, conflict);
-            Console.WriteLine($"Trying {count:N0} failed item(s) of job {id} again.");
+            Console.WriteLine("Resumed every unfinished job.");
+            return Exit.Done;
         }
-        else if (!job.IsUnfinished)
-        {
-            Console.WriteLine($"Job {id} is already finished ({Describe(job.State)}).");
-            return job.State == JobState.Done ? Exit.Done : Exit.DoneWithErrors;
-        }
-        return Run(journal, id);
+        return await WatchAsync(client, id.Value);
     }
 
-    static Exit ListJobs()
+    static async Task<Exit> RetryAsync(string[] args)
     {
-        using var journal = new Journal(Journal.DefaultPath);
-        var jobs = journal.ListJobs();
+        long id = JobId(args);
+        JobConflict? conflict = null;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (args[i].Equals("--conflict", StringComparison.OrdinalIgnoreCase)) conflict = ParseConflict(Next(args, ref i));
+            else throw new UsageException($"Unknown option {args[i]}.");
+        }
+        using var client = await AgentProcess.ConnectOrStartAsync();
+        await client.RequestAsync<OkResponse>(new RetryRequest(id, conflict));
+        Console.WriteLine($"Trying the failed items of job {id} again.");
+        return await WatchAsync(client, id);
+    }
+
+    static async Task<Exit> ListJobsAsync()
+    {
+        using var client = await AgentProcess.ConnectOrStartAsync();
+        var jobs = (await client.RequestAsync<JobsResponse>(new ListJobsRequest())).Jobs;
         if (jobs.Count == 0)
         {
             Console.WriteLine("No jobs yet.");
             return Exit.Done;
         }
         foreach (var job in jobs)
-        {
-            string what = job.Operation == Operation.Copy ? "copy" : "move";
-            Console.WriteLine($"{job.Id,5}  {job.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm}  {what}  {Describe(job.State),-22}  {string.Join(", ", job.Sources.Select(s => s.Path))} -> {job.Destination}");
-        }
+            Console.WriteLine($"{job.Id,5}  {job.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm}  {job.Operation.ToString().ToLowerInvariant(),-4}  {Describe(job.Status),-22}  {string.Join(", ", job.Sources)} -> {job.Destination}");
         return Exit.Done;
     }
 
-    static Exit ListErrors(string[] args)
+    static async Task<Exit> ListErrorsAsync(AgentClient client, long id)
     {
-        long id = JobIdArgument(args);
-        using var journal = new Journal(Journal.DefaultPath);
-        var job = journal.GetJob(id) ?? throw new UsageException($"There is no job {id}.");
-        var failed = journal.LoadItems(id).Where(i => i.State == ItemState.Failed).ToList();
-        foreach (var item in failed)
+        var items = (await client.RequestAsync<ErrorsResponse>(new GetErrorsRequest(id))).Items;
+        foreach (var item in items)
         {
-            string leaf = job.Sources[item.SourceIndex].Leaf;
-            Console.WriteLine($"{(item.Rel.Length == 0 ? leaf : leaf + "\\" + item.Rel)}");
+            Console.WriteLine(item.Path);
             Console.WriteLine($"    {item.Error}");
         }
-        Console.WriteLine($"{failed.Count:N0} failed item(s).{(failed.Count > 0 ? $" Try them again with: kopiloom retry {id}" : "")}");
+        Console.WriteLine($"{items.Count:N0} failed item(s).{(items.Count > 0 ? $" Try them again with: kopiloom retry {id}" : "")}");
         return Exit.Done;
     }
 
-    static string Describe(JobState state) => state switch
+    static Exit Autostart(string[] args)
     {
-        JobState.Active => "running or interrupted",
-        JobState.Paused => "paused",
-        JobState.PausedDiskFull => "paused, disk full",
-        JobState.Done => "done",
-        JobState.DoneWithErrors => "done with errors",
-        JobState.Cancelled => "cancelled",
-        _ => state.ToString(),
+        bool? on = args.Length > 0 ? args[0].ToLowerInvariant() switch { "on" => true, "off" => false, _ => null } : null;
+        if (on is null) throw new UsageException("Use \"kopiloom autostart on\" or \"kopiloom autostart off\".");
+        AgentProcess.SetAutostart(on.Value);
+        Console.WriteLine(on.Value ? $"Kopiloom starts at logon and resumes unfinished jobs ({AgentProcess.ExePath})." : "Kopiloom no longer starts at logon.");
+        return Exit.Done;
+    }
+
+    static async Task<Exit> StopAgentAsync()
+    {
+        AgentClient client;
+        try { client = await AgentClient.ConnectAsync(TimeSpan.FromMilliseconds(500)); }
+        catch (TimeoutException)
+        {
+            Console.WriteLine("The agent is not running.");
+            return Exit.Done;
+        }
+        using (client)
+        {
+            await client.RequestAsync<OkResponse>(new ShutdownRequest());
+            await client.Disconnected.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        Console.WriteLine("The agent paused its jobs and stopped.");
+        return Exit.Done;
+    }
+
+    static string Describe(JobStatus status) => status switch
+    {
+        JobStatus.Queued => "queued",
+        JobStatus.Running => "running",
+        JobStatus.Interrupted => "interrupted",
+        JobStatus.Paused => "paused",
+        JobStatus.PausedDiskFull => "paused, disk full",
+        JobStatus.Done => "done",
+        JobStatus.DoneWithErrors => "done with errors",
+        JobStatus.Cancelled => "cancelled",
+        _ => status.ToString(),
     };
 
-    static Exit Run(Journal journal, long id)
+    /// <summary>Shows a job's progress until it stops, or until Ctrl+C, which leaves it running.</summary>
+    static async Task<Exit> WatchAsync(AgentClient client, long id)
     {
+        JobSnapshot? latest = null;
+        var stopped = new TaskCompletionSource<JobSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Snapshot += e =>
+        {
+            if (e.Jobs.FirstOrDefault(j => j.Id == id) is not { } s) return;
+            Volatile.Write(ref latest, s);
+            if (s.IsFinished || s.Status is JobStatus.Paused or JobStatus.PausedDiskFull) stopped.TrySetResult(s);
+        };
+        var detached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ConsoleCancelEventHandler onCancel = (_, e) =>
+        {
+            e.Cancel = true;
+            detached.TrySetResult();
+        };
+        Console.CancelKeyPress += onCancel;
+        try
+        {
+            await client.RequestAsync<OkResponse>(new WatchRequest(id));
+            var display = new ProgressDisplay();
+            while (true)
+            {
+                var first = await Task.WhenAny(stopped.Task, detached.Task, client.Disconnected, Task.Delay(500));
+                bool ending = first == stopped.Task || first == detached.Task || first == client.Disconnected;
+                if (Volatile.Read(ref latest) is { } now) display.Draw(now, final: ending);
+                if (first == stopped.Task) return Outcome(await stopped.Task);
+                if (first == detached.Task)
+                {
+                    Console.WriteLine($"Job {id} keeps running in the background. Follow it with \"kopiloom watch {id}\", pause it with \"kopiloom pause {id}\".");
+                    return Exit.StillRunning;
+                }
+                if (first == client.Disconnected)
+                {
+                    Console.Error.WriteLine("The Kopiloom agent stopped. Unfinished jobs continue the next time it starts.");
+                    return Exit.Failed;
+                }
+            }
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
+        }
+    }
+
+    static Exit Outcome(JobSnapshot s)
+    {
+        switch (s.Status)
+        {
+            case JobStatus.Done:
+                Console.WriteLine($"Done: {s.DoneFiles:N0} files, {ProgressDisplay.Size(s.DoneBytes)}{(s.SkippedFiles > 0 ? $" ({s.SkippedFiles:N0} already there)" : "")}.");
+                return Exit.Done;
+            case JobStatus.DoneWithErrors:
+                Console.WriteLine($"Done with errors: {s.FailedItems:N0} item(s) failed. See them with: kopiloom errors {s.Id}");
+                return Exit.DoneWithErrors;
+            case JobStatus.Cancelled:
+                Console.WriteLine("Cancelled. Files already finished stay at the destination.");
+                return Exit.Paused;
+            case JobStatus.PausedDiskFull:
+                Console.WriteLine($"Paused: the destination disk is full. About {ProgressDisplay.Size(s.DiskFullNeeds ?? 0)} more is needed. Free some space, then run: kopiloom resume {s.Id}");
+                return Exit.DiskFull;
+            default:
+                Console.WriteLine(s.Error is null ? $"Paused. Continue with: kopiloom resume {s.Id}" : $"Stopped: {s.Error}");
+                return s.Error is null ? Exit.Paused : Exit.Failed;
+        }
+    }
+
+    /// <summary>Runs the job in this process, as Milestone 1 did; Ctrl+C pauses it.</summary>
+    static Exit RunInProcess(StartJobRequest request)
+    {
+        var spec = new JobSpec(Snapshots.FromProtocol(request.Operation), request.Sources, request.Destination, new JobOptions
+        {
+            Workers = request.Workers ?? (request.Sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
+            Verify = request.Verify,
+            Conflict = Snapshots.FromProtocol(request.Conflict),
+        });
+        using var journal = new Journal(Journal.DefaultPath);
+        long id = journal.FindUnfinished(spec)?.Id ?? journal.CreateJob(spec);
+        Console.WriteLine($"Running job {id} in this window.");
+
         using var runner = new JobRunner(journal, id);
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -216,62 +336,46 @@ static class Program
             e.Cancel = true;
             cancel.Cancel();
         };
-
-        var display = new ProgressDisplay(runner.Progress);
+        var job = journal.GetJob(id)!;
+        var meter = new SpeedMeter(TimeSpan.FromSeconds(20));
+        var display = new ProgressDisplay();
         var run = runner.RunAsync(cancel.Token);
-        while (!run.Wait(500)) display.Draw(cancel.IsCancellationRequested ? "pausing" : null);
-        display.Draw(null, final: true);
+        while (!run.Wait(500))
+            display.Draw(Snapshots.Create(job, runner.Progress, JobStatus.Running, meter.Sample(runner.Progress.TransferredBytes)),
+                status: cancel.IsCancellationRequested ? "pausing" : null);
 
         var state = run.GetAwaiter().GetResult();
-        var p = runner.Progress;
-        switch (state)
-        {
-            case JobState.Done:
-                Console.WriteLine($"Done: {p.DoneFiles:N0} files, {ProgressDisplay.Size(p.DoneBytes)}{(p.SkippedFiles > 0 ? $" ({p.SkippedFiles:N0} already there)" : "")}.");
-                return Exit.Done;
-            case JobState.DoneWithErrors:
-                Console.WriteLine($"Done with errors: {p.FailedItems:N0} item(s) failed. See them with: kopiloom errors {id}");
-                return Exit.DoneWithErrors;
-            case JobState.PausedDiskFull:
-                Console.WriteLine($"Paused: the destination disk is full. About {ProgressDisplay.Size(p.DiskFullNeeds ?? 0)} more is needed. Free some space, then run: kopiloom resume {id}");
-                return Exit.DiskFull;
-            default:
-                Console.WriteLine($"Paused. Continue with: kopiloom resume {id}");
-                return Exit.Paused;
-        }
+        var final = Snapshots.Create(job, runner.Progress, Snapshots.StatusOf(state), 0);
+        display.Draw(final, final: true);
+        return Outcome(final);
     }
 }
 
 /// <summary>Redraws one status line in a console, or prints a line every few seconds when output is redirected.</summary>
-sealed class ProgressDisplay(JobProgress progress)
+sealed class ProgressDisplay
 {
-    readonly Queue<(DateTime Time, long Bytes)> samples = new();
     readonly bool redirected = Console.IsOutputRedirected;
+    readonly DateTime started = DateTime.UtcNow;
     DateTime lastPrinted = DateTime.MinValue;
     int lastLength;
 
-    public void Draw(string? status, bool final = false)
+    public void Draw(JobSnapshot s, string? status = null, bool final = false)
     {
         var now = DateTime.UtcNow;
-        samples.Enqueue((now, progress.TransferredBytes));
-        while (samples.Count > 2 && now - samples.Peek().Time > TimeSpan.FromSeconds(20)) samples.Dequeue();
-        var (firstTime, firstBytes) = samples.Peek();
-        double seconds = (now - firstTime).TotalSeconds;
-        double speed = seconds > 0.5 ? (progress.TransferredBytes - firstBytes) / seconds : 0;
-
-        long total = progress.TotalBytes, done = progress.DoneBytes;
-        double fraction = total > 0 ? Math.Clamp((double)done / total, 0, 1) : 0;
+        long total = s.TotalBytes, done = s.DoneBytes;
+        double fraction = total > 0 ? Math.Clamp((double)done / total, 0, 1) : s.IsFinished ? 1 : 0;
         int filled = (int)(fraction * 20);
         string bar = new string('█', filled) + new string('░', 20 - filled);
-        string eta = speed > 0 && progress.ScanComplete ? $"  ETA {Duration(TimeSpan.FromSeconds((total - done) / speed))}" : "";
-        string scanning = progress.ScanComplete ? "" : " (still counting)";
-        string waiting = progress.WaitingFor is { } w ? $"  waiting for {w}" : "";
-        string failed = progress.FailedItems > 0 ? $"  {progress.FailedItems:N0} failed" : "";
-        string line = $"[{bar}] {fraction * 100,5:0.0}%  {Size(done)} / {Size(total)}{scanning}  {progress.DoneFiles:N0} / {progress.TotalFiles:N0} files  {Size((long)speed)}/s{eta}{failed}{waiting}{(status is null ? "" : $"  {status}")}";
+        string eta = s.BytesPerSecond > 0 && s.ScanComplete ? $"  ETA {Duration(TimeSpan.FromSeconds((total - done) / s.BytesPerSecond))}" : "";
+        string scanning = s.ScanComplete ? "" : " (still counting)";
+        string queued = s.Status == JobStatus.Queued ? "  queued behind another job on the same disk" : "";
+        string waiting = s.WaitingFor is { } w ? $"  waiting for {w}" : "";
+        string failed = s.FailedItems > 0 ? $"  {s.FailedItems:N0} failed" : "";
+        string line = $"[{bar}] {fraction * 100,5:0.0}%  {Size(done)} / {Size(total)}{scanning}  {s.DoneFiles:N0} / {s.TotalFiles:N0} files  {Size((long)s.BytesPerSecond)}/s{eta}{failed}{queued}{waiting}{(status is null ? "" : $"  {status}")}";
 
         if (redirected)
         {
-            if (!final && (seconds < 1 || now - lastPrinted < TimeSpan.FromSeconds(5))) return;
+            if (!final && (now - started < TimeSpan.FromSeconds(1) || now - lastPrinted < TimeSpan.FromSeconds(5))) return;
             lastPrinted = now;
             Console.WriteLine(line);
             return;

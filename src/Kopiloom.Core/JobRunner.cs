@@ -77,7 +77,7 @@ public sealed class JobRunner : IDisposable
         journal.SetJobState(job.Id, JobState.Active);
         Validate();
 
-        nextId = journal.MaxItemId();
+        nextId = journal.MaxItemId(job.Id);
         foreach (var item in journal.LoadItems(job.Id))
         {
             byKey[(item.SourceIndex, item.Rel)] = item;
@@ -165,11 +165,23 @@ public sealed class JobRunner : IDisposable
     static string SourcePath(JobSource source, ItemRecord item) =>
         item.Rel.Length == 0 ? source.Path : Path.Combine(source.Path, item.Rel);
 
-    string TargetPath(JobSource source, ItemRecord item)
+    string TargetPath(JobSource source, ItemRecord item) => TargetPath(job, source, item);
+
+    static string TargetPath(JobRecord job, JobSource source, ItemRecord item)
     {
         string root = Path.Combine(job.Destination, source.Leaf);
         string target = item.Rel.Length == 0 ? root : Path.Combine(root, item.Rel);
         return item.TargetName is null ? target : Path.Combine(Path.GetDirectoryName(target)!, item.TargetName);
+    }
+
+    /// <summary>Marks a job that is not running as cancelled and deletes its part files.
+    /// Files already finished stay where they are.</summary>
+    public static void Cancel(Journal journal, long jobId)
+    {
+        var job = journal.GetJob(jobId) ?? throw new ArgumentException($"There is no job {jobId} in the journal.", nameof(jobId));
+        foreach (var item in journal.LoadItems(jobId).Where(i => !i.IsDir && !i.IsFinal))
+            TryDelete(TargetPath(job, job.Sources[item.SourceIndex], item) + PartSuffix);
+        journal.SetJobState(jobId, JobState.Cancelled);
     }
 
     string Display(ItemRecord item)
