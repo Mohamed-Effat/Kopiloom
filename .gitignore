@@ -11,3 +11,6 @@ releases-local-tests/
 archive/
 state/
 PROGRESS.md
+
+*.binlog
+TestResults/

@@ -311,9 +311,9 @@ docs\                 plans, decisions, architecture, releasing
 
 - [x] Local git repo with the personal identity, and a private GitHub repo
 - [x] Install the .NET 10 SDK
-- [ ] Solution and empty projects, `Directory.Build.props` (nullable, warnings as errors, AOT analyzers on
+- [x] Solution and empty projects, `Directory.Build.props` (nullable, warnings as errors, AOT analyzers on
   for Core, Protocol, Agent and Cli)
-- [ ] Benchmark harness that times robocopy and Kopiloom on the same tree
+- [x] Benchmark harness that times robocopy and Kopiloom on the same tree
 
 ### Milestone 1: the engine, headless
 

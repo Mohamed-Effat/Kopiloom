@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Kopiloom.Agent/Kopiloom.Agent.csproj" />
+    <Project Path="src/Kopiloom.App/Kopiloom.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Kopiloom.Cli/Kopiloom.Cli.csproj" />
+    <Project Path="src/Kopiloom.Core/Kopiloom.Core.csproj" />
+    <Project Path="src/Kopiloom.Protocol/Kopiloom.Protocol.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Kopiloom.Bench/Kopiloom.Bench.csproj" />
+    <Project Path="tests/Kopiloom.Core.Tests/Kopiloom.Core.Tests.csproj" />
+  </Folder>
+</Solution>
