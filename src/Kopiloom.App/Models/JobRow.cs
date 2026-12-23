@@ -98,7 +98,7 @@ public sealed class JobRow : INotifyPropertyChanged
         Current = s.Current;
         ConflictCount = s.ConflictCount;
         Conflict = s.Conflict;
-        if (s.IsFinished && FinishedUtc is null) FinishedUtc = DateTime.UtcNow;
+        FinishedUtc = s.IsFinished ? s.FinishedUtc ?? FinishedUtc ?? DateTime.UtcNow : null;
         if (s.Status == JobStatus.Running && DateTime.UtcNow - lastSpeedSample >= TimeSpan.FromSeconds(1))
         {
             lastSpeedSample = DateTime.UtcNow;

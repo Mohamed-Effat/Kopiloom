@@ -101,6 +101,11 @@ public static class Win32Errors
         DiskFull = 112, SemTimeout = 121, NoNetwork = 1222, ConnectionInvalid = 1229, NetworkUnreachable = 1231,
         HostUnreachable = 1232, ConnectionAborted = 1236;
 
+    /// <summary>A symbolic link that Windows is set not to follow.</summary>
+    /// <remarks>Decided by this PC's <c>fsutil behavior SymlinkEvaluation</c> setting, which by default refuses links
+    /// stored on another PC; the same file fails every time.</remarks>
+    public const int SymlinkClassDisabled = 1463;
+
     public static int CodeOf(Exception e) => e switch
     {
         UnauthorizedAccessException => AccessDenied,

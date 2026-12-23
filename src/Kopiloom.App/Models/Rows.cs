@@ -74,7 +74,7 @@ public sealed class FileRow(JobItem item)
     public string Size { get; } = item.IsDir ? "Folder" : Format.Size(item.Size);
 
     /// <summary>What screen readers announce for the row.</summary>
-    public override string ToString() => $"{Path}. {Detail}. {Size}";
+    public override string ToString() => $"{Path}. {Detail.TrimEnd('.')}. {Size}";
 }
 
 /// <summary>Notes the engine leaves on files, as they arrive in <see cref="JobItem.Note"/>.</summary>

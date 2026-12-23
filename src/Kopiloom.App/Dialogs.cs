@@ -1,5 +1,4 @@
 using Microsoft.UI.Xaml;
-using Microsoft.UI;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -19,9 +18,11 @@ static class Dialogs
             PrimaryButtonText = "Remove",
             PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"],
             CloseButtonText = "Keep",
-            DefaultButton = ContentDialogButton.Close,
         };
         MakeAccentRed(dialog);
+        // The default button is drawn with the accent colors, which would turn Keep red as well; focusing it gives
+        // Enter the same safe answer.
+        dialog.Opened += (_, _) => (Find(dialog, "CloseButton") as Control)?.Focus(FocusState.Programmatic);
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
@@ -29,12 +30,23 @@ static class Dialogs
     static void MakeAccentRed(FrameworkElement scope)
     {
         var red = (Brush)Application.Current.Resources["SystemFillColorCriticalBrush"];
-        var white = new SolidColorBrush(Colors.White);
+        var text = (Brush)Application.Current.Resources["TextOnAccentFillColorPrimaryBrush"];
         foreach (string state in new[] { "", "PointerOver", "Pressed" })
         {
             scope.Resources["AccentButtonBackground" + state] = red;
-            scope.Resources["AccentButtonForeground" + state] = white;
+            scope.Resources["AccentButtonForeground" + state] = text;
             scope.Resources["AccentButtonBorderBrush" + state] = red;
         }
+    }
+
+    static DependencyObject? Find(DependencyObject parent, string name)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is FrameworkElement { Name: var n } && n == name) return child;
+            if (Find(child, name) is { } found) return found;
+        }
+        return null;
     }
 }

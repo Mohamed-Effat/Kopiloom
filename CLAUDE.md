@@ -71,6 +71,8 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   UI Automation tree still has every control, its text and its actions; check through that.
 - **Editing C# with Python scripts:** in a normal Python string, `\a`, `\b` and `\f` become control characters, which
   has silently broken test paths such as `@"C:\a"`. Use raw strings or double the backslashes.
+- **Garbled text in the UI** (`â€œ`, `Â·`): the source file holds text that was decoded as Windows-1252 and saved again
+  as UTF-8. Printing it from Python hides this, because the console uses Windows-1252 too; print with `ascii()`.
 - **Window captures for checking the UI:** a capture tool must be per-monitor DPI aware
   (`SetThreadDpiAwarenessContext(-4)`), or Windows hands it a scaled-down window size and the image is clipped.
 

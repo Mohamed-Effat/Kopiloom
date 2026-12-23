@@ -456,9 +456,10 @@ public sealed class JobRunner : IDisposable
             return;
         }
 
+        bool permanent = code == Win32Errors.SymlinkClassDisabled;
         item.Attempts++;
-        item.Error = e.Message;
-        if (item.Attempts < settings.MaxAttempts)
+        item.Error = permanent ? LinkNotFollowed(SourcePath(job.Sources[item.SourceIndex], item)) : e.Message;
+        if (!permanent && item.Attempts < settings.MaxAttempts)
         {
             _ = writer.Update(item);
             _ = RetryLaterAsync(item, ct);
@@ -469,6 +470,18 @@ public sealed class JobRunner : IDisposable
         TryDelete(PartOf(item));
         _ = writer.Update(item);
         Finish(item);
+    }
+
+    static string LinkNotFollowed(string path)
+    {
+        string? target = null;
+        try { target = new FileInfo(path).LinkTarget; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        string where = path.StartsWith(@"\\", StringComparison.Ordinal) && path.Split('\\', StringSplitOptions.RemoveEmptyEntries) is [var host, ..]
+            ? $" on {host}" : "";
+        string to = target is null ? "" : $" that points to {target}";
+        return $"This is a symbolic link{where}{to}. Windows on this PC is set not to follow links stored on another PC, "
+             + "so there is nothing to copy and retrying won't help. Skip it, or copy the file it points to.";
     }
 
     async Task RetryLaterAsync(ItemRecord item, CancellationToken ct)

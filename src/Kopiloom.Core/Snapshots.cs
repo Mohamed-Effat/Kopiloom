@@ -24,6 +24,7 @@ public static class Snapshots
         Current = progress is null ? [] : [.. progress.Current],
         DiskFullNeeds = progress?.DiskFullNeeds,
         Error = error,
+        FinishedUtc = status is JobStatus.Done or JobStatus.DoneWithErrors or JobStatus.Cancelled ? job.FinishedUtc : null,
         ConflictCount = progress?.ConflictCount ?? 0,
         Conflict = progress?.Conflicts.FirstOrDefault() is { } c
             ? new ConflictQuestion(c.ItemId, c.Path, c.Destination, c.SourceSize, new DateTime(c.SourceLastWriteTicks, DateTimeKind.Utc),

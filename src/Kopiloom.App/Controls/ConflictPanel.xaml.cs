@@ -25,7 +25,7 @@ public sealed partial class ConflictPanel : UserControl
         {
             itemId = question.ItemId;
             count = waiting;
-            QuestionText.Text = $"â€œ{Path.GetFileName(question.Path)}â€ is already there";
+            QuestionText.Text = $"“{Path.GetFileName(question.Path)}” is already there";
             WhereText.Text = $"in {Path.GetDirectoryName(question.Destination)}";
             ToolTipService.SetToolTip(WhereText, question.Destination);
             bool sourceNewer = question.SourceLastWriteUtc > question.DestinationLastWriteUtc;
@@ -43,7 +43,7 @@ public sealed partial class ConflictPanel : UserControl
     }
 
     static string Describe(long size, DateTime lastWriteUtc, bool newer) =>
-        $"{Format.Size(size)} Â· changed {lastWriteUtc.ToLocalTime():d MMM yyyy, HH:mm}{(newer ? " Â· newer" : "")}";
+        $"{Format.Size(size)} · changed {lastWriteUtc.ToLocalTime():d MMM yyyy, HH:mm}{(newer ? " · newer" : "")}";
 
     void Answer(JobConflict choice) => Answered?.Invoke(itemId, choice, ForAllBox.IsChecked == true);
 

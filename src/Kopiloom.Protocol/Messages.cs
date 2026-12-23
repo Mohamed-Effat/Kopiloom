@@ -218,6 +218,9 @@ public sealed record JobSnapshot
     /// <summary>The job was added to the queue to run after the jobs before it, whatever disks they use.</summary>
     public bool AfterOthers { get; init; }
 
+    /// <summary>When the job last finished; a retry gives it a new one.</summary>
+    public DateTime? FinishedUtc { get; init; }
+
     public bool IsFinished => Status is JobStatus.Done or JobStatus.DoneWithErrors or JobStatus.Cancelled;
 }
 

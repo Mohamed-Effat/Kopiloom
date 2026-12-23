@@ -22,7 +22,10 @@ public sealed partial class JobDetailsView : UserControl
     JobRow? row;
     JobDetails? details;
     long fileTotal;
-    bool filesLoaded, loadingFiles;
+    bool filesLoaded, loadingFiles, reloadFiles;
+    JobStatus? lastStatus;
+    DateTime? lastFinished;
+    long lastFailed;
     int generation;
 
     public JobDetailsView()
@@ -56,6 +59,9 @@ public sealed partial class JobDetailsView : UserControl
         if (row is not null) row.Changed -= OnRowChanged;
         row = job;
         row.Changed += OnRowChanged;
+        lastStatus = job.Status;
+        lastFinished = job.FinishedUtc;
+        lastFailed = job.FailedItems;
         generation++;
         details = null;
         files.Clear();
@@ -121,6 +127,26 @@ public sealed partial class JobDetailsView : UserControl
         bool moving = r.Status == JobStatus.Running && r.WaitingFor is null;
         if (moving && !refreshTimer.IsEnabled) refreshTimer.Start();
         else if (!moving) refreshTimer.Stop();
+
+        // A retry can start and finish between two snapshots, leaving only a new finish time behind.
+        bool statusChanged = r.Status != lastStatus || r.FinishedUtc != lastFinished, failedChanged = r.FailedItems != lastFailed;
+        lastStatus = r.Status;
+        lastFinished = r.FinishedUtc;
+        lastFailed = r.FailedItems;
+        if (statusChanged)
+        {
+            _ = LoadDetailsAsync();
+            FilesOutOfDate();
+        }
+        else if (failedChanged && SelectedFilter == ItemFilter.Failed) FilesOutOfDate();
+    }
+
+    /// <summary>Reloads the file list now if it is showing, or the next time it is shown.</summary>
+    void FilesOutOfDate()
+    {
+        if (!filesLoaded) return;
+        if (Tabs.SelectedItem == FilesTab) _ = LoadFilesAsync(reset: true);
+        else filesLoaded = false;
     }
 
     async Task LoadDetailsAsync()
@@ -216,7 +242,13 @@ public sealed partial class JobDetailsView : UserControl
 
     async Task LoadFilesAsync(bool reset)
     {
-        if (row is null || loadingFiles) return;
+        if (row is null) return;
+        if (loadingFiles)
+        {
+            // The page on its way back may predate what made this reload necessary, such as a retry finishing.
+            reloadFiles |= reset;
+            return;
+        }
         loadingFiles = true;
         int mine = generation;
         try
@@ -239,6 +271,11 @@ public sealed partial class JobDetailsView : UserControl
         finally
         {
             loadingFiles = false;
+            if (reloadFiles)
+            {
+                reloadFiles = false;
+                _ = LoadFilesAsync(reset: true);
+            }
         }
     }
 
