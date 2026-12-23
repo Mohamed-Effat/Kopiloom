@@ -28,7 +28,7 @@ static class Program
             var userSettings = new AgentSettings();
             // Tests move within one volume but need the copy-then-delete path, which a rename would skip.
             var settings = new EngineSettings { AllowRename = Environment.GetEnvironmentVariable("KOPILOOM_TEST_NO_RENAME") != "1" };
-            using var manager = new JobManager(journal, queries, keepAwake, settings, userSettings);
+            using var manager = new JobManager(journal, queries, keepAwake, settings, userSettings, StartApp);
             using var exit = new CancellationTokenSource();
             bool keepJobsActive = false;
             var server = new PipeServer(manager, new ShellRequests(manager), userSettings, keep =>

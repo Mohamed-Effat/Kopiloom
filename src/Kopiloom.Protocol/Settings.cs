@@ -44,6 +44,12 @@ public sealed class KopiloomSettings
     /// <summary>Entries the user turned off, so entries added by later versions start shown.</summary>
     public List<MenuEntry> HiddenMenuEntries { get; set; } = [];
 
+    /// <summary>A Kopiloom shortcut on the desktop; the app adds or removes it to match.</summary>
+    public bool DesktopShortcut { get; set; } = true;
+
+    /// <summary>A Kopiloom shortcut in the Start menu; the app adds or removes it to match.</summary>
+    public bool StartMenuShortcut { get; set; } = true;
+
     public AppTheme Theme { get; set; }
 
     public bool CheckForUpdates { get; set; } = true;

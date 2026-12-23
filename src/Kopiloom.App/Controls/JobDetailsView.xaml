@@ -15,8 +15,8 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                <ProgressBar Grid.Row="1" Maximum="100" Value="{x:Bind Percent}" ShowError="{x:Bind ShowError}" />
-                <TextBlock Grid.Row="2" Text="{x:Bind Counts}" Style="{StaticResource SecondaryTextStyle}" />
+                <ProgressBar Grid.Row="1" Maximum="100" Value="{x:Bind Percent, Mode=OneWay}" ShowError="{x:Bind ShowError, Mode=OneWay}" />
+                <TextBlock Grid.Row="2" Text="{x:Bind Counts, Mode=OneWay}" Style="{StaticResource SecondaryTextStyle}" />
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="FileTemplate" x:DataType="models:FileRow">
@@ -26,10 +26,11 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" VerticalAlignment="Top" Margin="0,2,0,0" />
-                <StackPanel Grid.Column="1">
+                <FontIcon Glyph="{x:Bind Glyph}" Foreground="{x:Bind GlyphBrush}" FontSize="14" VerticalAlignment="Top" Margin="0,2,0,0" />
+                <StackPanel Grid.Column="1" ToolTipService.ToolTip="{x:Bind Detail}">
                     <TextBlock Text="{x:Bind Path}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
-                    <TextBlock Text="{x:Bind Detail}" Style="{StaticResource SecondaryTextStyle}" />
+                    <TextBlock Text="{x:Bind Detail}" Foreground="{x:Bind DetailBrush}" MaxLines="{x:Bind DetailLines}"
+                               Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
                 <TextBlock Grid.Column="2" Text="{x:Bind Size}" Style="{StaticResource SecondaryTextStyle}" VerticalAlignment="Top" />
             </Grid>
@@ -91,6 +92,7 @@
         <StackPanel Grid.Row="1" Spacing="4">
             <ProgressBar x:Name="Bar" Maximum="100" />
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" />
+            <controls:ConflictPanel x:Name="Conflicts" Visibility="Collapsed" Margin="0,4,0,0" />
         </StackPanel>
 
         <Grid Grid.Row="2" ColumnSpacing="16" RowSpacing="2">

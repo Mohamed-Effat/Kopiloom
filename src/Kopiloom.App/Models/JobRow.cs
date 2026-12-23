@@ -41,6 +41,8 @@ public sealed class JobRow : INotifyPropertyChanged
     internal long? DiskFullNeeds { get; private set; }
     internal string? Error { get; private set; }
     internal IReadOnlyList<string> Current { get; private set; } = [];
+    internal int ConflictCount { get; private set; }
+    internal ConflictQuestion? Conflict { get; private set; }
     internal IReadOnlyCollection<double> Speeds => speeds;
 
     internal bool IsFinished => Status is JobStatus.Done or JobStatus.DoneWithErrors or JobStatus.Cancelled;
@@ -94,6 +96,8 @@ public sealed class JobRow : INotifyPropertyChanged
         DiskFullNeeds = s.DiskFullNeeds;
         Error = s.Error;
         Current = s.Current;
+        ConflictCount = s.ConflictCount;
+        Conflict = s.Conflict;
         if (s.IsFinished && FinishedUtc is null) FinishedUtc = DateTime.UtcNow;
         if (s.Status == JobStatus.Running && DateTime.UtcNow - lastSpeedSample >= TimeSpan.FromSeconds(1))
         {
@@ -118,7 +122,7 @@ public sealed class JobRow : INotifyPropertyChanged
         Set(nameof(StatusText), StatusText, Describe(), v => StatusText = v);
         Set(nameof(Percent), Percent, Fraction * 100, v => Percent = v);
         Set(nameof(IsIndeterminate), IsIndeterminate, Counting && Status == JobStatus.Running && WaitingFor is null, v => IsIndeterminate = v);
-        Set(nameof(ShowPaused), ShowPaused, IsPaused || Status == JobStatus.Queued || WaitingFor is not null, v => ShowPaused = v);
+        Set(nameof(ShowPaused), ShowPaused, IsPaused || Status == JobStatus.Queued || WaitingFor is not null || ConflictCount > 0, v => ShowPaused = v);
         Set(nameof(ShowError), ShowError, Status is JobStatus.PausedDiskFull or JobStatus.DoneWithErrors || Error is not null, v => ShowError = v);
         Changed?.Invoke(this);
     }
@@ -132,12 +136,14 @@ public sealed class JobRow : INotifyPropertyChanged
             JobStatus.Done => $"Done · {Format.Count(DoneFiles, "file", "files")} · {Format.Size(DoneBytes)}{When()}",
             JobStatus.DoneWithErrors => $"Done with {Format.Count(FailedItems, "error", "errors")}{When()}",
             JobStatus.Cancelled => $"Cancelled{When()}",
+            JobStatus.Paused when !ScanComplete => $"Paused while counting files · {Format.Count(TotalFiles, "file", "files")} found so far",
             JobStatus.Paused => $"Paused at {Fraction * 100:0}%",
             JobStatus.PausedDiskFull => $"Paused: the destination disk is full. About {Format.Size(DiskFullNeeds ?? 0)} more is needed.",
             JobStatus.Queued when QueuedBehind is { } other => AfterOthers ? $"Waits for the jobs ahead (job {other})" : $"Waits for job {other} (same disk)",
             JobStatus.Queued => "Queued",
             JobStatus.Interrupted => "Interrupted; it resumes when the agent restarts it",
             _ when WaitingFor is { } root => $"Waiting for {root}…",
+            _ when ConflictCount > 0 => $"Waiting for you: {Format.Count(ConflictCount, "file is", "files are")} already there",
             _ when Counting => $"Counting files… {Format.Count(DoneFiles, "file", "files")} done",
             _ when BytesPerSecond > 0 => $"{Fraction * 100:0}% · {Format.Size(BytesPerSecond)}/s · {Format.Duration(TimeSpan.FromSeconds((TotalBytes - DoneBytes) / BytesPerSecond))} left",
             _ => $"{Fraction * 100:0}%",

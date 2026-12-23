@@ -2,7 +2,6 @@ using Kopiloom.Protocol;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Storage;
 using Windows.Storage.Pickers;
 
 namespace Kopiloom.App.Pages;
@@ -13,18 +12,21 @@ public sealed partial class NewJobPage : Page
     static readonly int[] WorkerChoices = [1, 2, 4, 8, 16, 32, 64];
 
     readonly DashboardWindow window;
+    bool choosingRecent;
 
     internal NewJobPage(DashboardWindow window)
     {
         this.window = window;
         InitializeComponent();
         var settings = App.Settings;
-        foreach (string folder in settings.RecentDestinations) DestinationBox.Items.Add(folder);
+        RecentList.Show(settings.RecentDestinations);
+        RecentList.Chosen += folder => { choosingRecent = true; DestinationBox.Text = folder; choosingRecent = false; };
         WorkersBox.Items.Add(new ComboBoxItem { Content = "Automatic", Tag = 0 });
         foreach (int n in WorkerChoices) WorkersBox.Items.Add(new ComboBoxItem { Content = n.ToString(), Tag = n });
         WorkersBox.SelectedIndex = settings.DefaultWorkers is { } w && Array.IndexOf(WorkerChoices, w) is >= 0 and var i ? i + 1 : 0;
         VerifyBox.IsChecked = settings.VerifyByDefault;
-        ConflictBox.SelectedItem = ConflictBox.Items.OfType<ComboBoxItem>().First(c => (string)c.Tag == settings.DefaultConflict.ToString());
+        VerifyHelpText.Text = Choices.VerifyHelp;
+        Choices.FillConflicts(ConflictBox, settings.DefaultConflict);
         UpdateSources();
     }
 
@@ -60,24 +62,19 @@ public sealed partial class NewJobPage : Page
         if (picked is not null) AddSources(picked.Select(f => f.Path));
     }
 
-    async void OnAddFolderClick(object sender, RoutedEventArgs e)
+    void OnAddFolderClick(object sender, RoutedEventArgs e) =>
+        AddSources(FolderDialog.Pick(window.WindowHandle, multiple: true, "Choose folders to copy or move"));
+
+    void OnBrowseClick(object sender, RoutedEventArgs e)
     {
-        var folder = await PickFolderAsync();
-        if (folder is not null) AddSources([folder]);
+        if (FolderDialog.Pick(window.WindowHandle, multiple: false, "Choose the destination folder") is [var folder])
+            DestinationBox.Text = folder;
     }
 
-    async void OnBrowseClick(object sender, RoutedEventArgs e)
+    /// <summary>Typing or browsing to another folder unselects the recent one.</summary>
+    void OnDestinationTextChanged(object sender, TextChangedEventArgs e)
     {
-        var folder = await PickFolderAsync();
-        if (folder is not null) DestinationBox.Text = folder;
-    }
-
-    async Task<string?> PickFolderAsync()
-    {
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, window.WindowHandle);
-        return (await picker.PickSingleFolderAsync())?.Path;
+        if (!choosingRecent) RecentList.ClearChoice();
     }
 
     void OnDragOver(object sender, DragEventArgs e)
@@ -115,7 +112,7 @@ public sealed partial class NewJobPage : Page
         }
         var operation = OperationButtons.SelectedIndex == 1 ? JobOperation.Move : JobOperation.Copy;
         int workers = WorkersBox.SelectedItem is ComboBoxItem { Tag: int w } ? w : 0;
-        var conflict = ConflictBox.SelectedItem is ComboBoxItem { Tag: string tag } && Enum.TryParse<JobConflict>(tag, out var c) ? c : JobConflict.Ask;
+        var conflict = Choices.SelectedConflict(ConflictBox);
         var request = new StartJobRequest(operation, sources, destination, workers > 0 ? workers : null, VerifyBox.IsChecked == true, conflict, afterOthers);
 
         StartButton.IsEnabled = QueueButton.IsEnabled = false;

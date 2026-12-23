@@ -403,6 +403,10 @@ public sealed class JobRunner : IDisposable
     {
         await foreach (var item in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
+            // ReadAllAsync looks at the token only when the queue is empty, and while a large folder is being
+            // counted it rarely is: without this a pause would wait for every file found so far to be copied.
+            // Items still queued stay pending in the journal, so the next run picks them up.
+            ct.ThrowIfCancellationRequested();
             await gate.WaitAsync(ct).ConfigureAwait(false);
             Progress.SetCurrent(item.Id, Display(item));
             try
@@ -421,6 +425,7 @@ public sealed class JobRunner : IDisposable
             {
                 throw;
             }
+            catch (ParkedException) { }
             catch (Exception e)
             {
                 HandleFailure(item, e, ct);
@@ -476,6 +481,79 @@ public sealed class JobRunner : IDisposable
     string PartOf(ItemRecord item) => TargetPath(job.Sources[item.SourceIndex], item) + PartSuffix;
 
     void Crash(CrashPoint point, ItemRecord item) => settings.Crash?.Hit(point, item);
+
+    // ---- Conflicts the user decides ----
+
+    /// <summary>Files set aside until the user chooses; they stay pending in the journal, so a later run asks again.</summary>
+    readonly Dictionary<long, ItemRecord> parked = [];
+    /// <summary>The user's choice for single files; for every file, the job's policy changes instead.</summary>
+    readonly Dictionary<long, ConflictPolicy> decisions = [];
+
+    sealed class ParkedException : Exception;
+
+    ConflictPolicy PolicyFor(ItemRecord item)
+    {
+        lock (sync) return decisions.TryGetValue(item.Id, out var chosen) ? chosen : job.Options.Conflict;
+    }
+
+    /// <summary>Sets a conflicting file aside and asks the user. The file still counts as outstanding, so the job waits for
+    /// the answer once every other file is done.</summary>
+    void Park(ItemRecord item, string src, string dst, long size, long lastWrite, FileInfo existing)
+    {
+        lock (sync)
+        {
+            if (job.Options.Conflict != ConflictPolicy.Prompt)
+            {
+                // The user chose for every file while this one was being looked at.
+                queue.Writer.TryWrite(item);
+                throw new ParkedException();
+            }
+            parked[item.Id] = item;
+        }
+        Progress.AddConflict(new ConflictInfo(item.Id, Display(item), dst, size, lastWrite, existing.Length, existing.LastWriteTimeUtc.Ticks));
+        throw new ParkedException();
+    }
+
+    /// <summary>Applies the user's choice to one waiting file, or to every waiting and later conflict of this job.</summary>
+    /// <returns>The number of files sent back to the workers.</returns>
+    public int Resolve(long? itemId, ConflictPolicy choice, bool forAll)
+    {
+        if (choice is not (ConflictPolicy.Skip or ConflictPolicy.Overwrite or ConflictPolicy.OverwriteIfOlder or ConflictPolicy.KeepBoth))
+            throw new ArgumentException("Choose to skip, replace or keep both.", nameof(choice));
+        List<ItemRecord> ready;
+        lock (sync)
+        {
+            if (forAll)
+            {
+                job.Options = job.Options with { Conflict = choice };
+                ready = [.. parked.Values];
+                parked.Clear();
+            }
+            else
+            {
+                if (itemId is not { } id || !parked.Remove(id, out var item))
+                    throw new InvalidOperationException("That file is no longer waiting for a choice.");
+                decisions[id] = choice;
+                ready = [item];
+            }
+        }
+        if (forAll)
+            _ = writer.Execute((c, tx) =>
+            {
+                using var cmd = c.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = "UPDATE jobs SET conflict = $conflict WHERE id = $job";
+                cmd.Parameters.AddWithValue("$conflict", (int)choice);
+                cmd.Parameters.AddWithValue("$job", job.Id);
+                cmd.ExecuteNonQuery();
+            }, urgent: true);
+        foreach (var item in ready)
+        {
+            Progress.RemoveConflict(item.Id);
+            queue.Writer.TryWrite(item);
+        }
+        return ready.Count;
+    }
 
     // ---- One file ----
 
@@ -566,9 +644,12 @@ public sealed class JobRunner : IDisposable
                     }
                     return;
                 }
-                switch (job.Options.Conflict)
+                switch (PolicyFor(item))
                 {
-                    case ConflictPolicy.Ask:
+                    case ConflictPolicy.Prompt:
+                        Park(item, src, dst, size, lastWrite, existing);
+                        return;
+                    case ConflictPolicy.LeaveFailed:
                         Fail(item, "A different file with this name is already at the destination.");
                         return;
                     case ConflictPolicy.Skip:
@@ -635,7 +716,7 @@ public sealed class JobRunner : IDisposable
         if (isLarge) File.SetAttributes(part, Copied(item.Attributes));
 
         Crash(CrashPoint.BeforeRename, item);
-        bool replace = job.Options.Conflict is ConflictPolicy.Overwrite or ConflictPolicy.OverwriteIfOlder;
+        bool replace = PolicyFor(item) is ConflictPolicy.Overwrite or ConflictPolicy.OverwriteIfOlder;
         if (replace && File.Exists(dst)) ClearReadOnly(dst);
         Native.Rename(part, dst, replace);
         Crash(CrashPoint.AfterRename, item);

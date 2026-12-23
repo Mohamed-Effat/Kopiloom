@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishAot>true</PublishAot>
+    <AssemblyName>KopiloomSetup</AssemblyName>
+    <ApplicationManifest>..\setup.manifest</ApplicationManifest>
+    <ApplicationIcon>..\Assets\Kopiloom.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Kopiloom.Protocol\Kopiloom.Protocol.csproj" />
+  </ItemGroup>
+
+</Project>

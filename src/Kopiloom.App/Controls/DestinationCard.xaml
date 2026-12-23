@@ -2,7 +2,8 @@
 <UserControl
     x:Class="Kopiloom.App.Controls.DestinationCard"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kopiloom.App.Controls">
 
     <Border Style="{StaticResource CardStyle}" Padding="14,12">
         <StackPanel Spacing="10">
@@ -13,8 +14,7 @@
             </StackPanel>
 
             <TextBlock Text="To" Style="{StaticResource CaptionTextBlockStyle}" />
-            <ListView x:Name="RecentList" SelectionMode="Single" MaxHeight="180" SelectionChanged="OnRecentSelected"
-                      BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="4" Padding="0,2" />
+            <controls:RecentFolderList x:Name="RecentList" MaxHeight="180" />
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -28,14 +28,12 @@
             <Expander Header="Options" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                 <StackPanel Spacing="8">
                     <ComboBox x:Name="ConflictBox" Header="When a different file with the same name is already there"
-                              HorizontalAlignment="Stretch" SelectedIndex="0">
-                        <ComboBoxItem Content="Leave it and list the file as failed" />
-                        <ComboBoxItem Content="Skip the file" />
-                        <ComboBoxItem Content="Replace it" />
-                        <ComboBoxItem Content="Replace it if it is older" />
-                        <ComboBoxItem Content="Keep both (the copy gets a new name)" />
-                    </ComboBox>
-                    <CheckBox x:Name="VerifyBox" Content="Compare each copy with its source afterwards (slower)" />
+                              HorizontalAlignment="Stretch" />
+                    <StackPanel>
+                        <CheckBox x:Name="VerifyBox" Content="Compare each copy with its source afterwards (slower)" />
+                        <TextBlock x:Name="VerifyHelpText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                                   Margin="28,0,0,0" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
                 </StackPanel>
             </Expander>
 

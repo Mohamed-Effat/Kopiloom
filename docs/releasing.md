@@ -52,8 +52,9 @@ release happens only when the owner asks for one.
    ```powershell
    gh release view v0.2.0 --json isDraft,tagName,targetCommitish,assets --jq '{isDraft,tagName,targetCommitish,assets:[.assets[].name]}'
    ```
-   It has `Kopiloom-win-Setup.exe`, `Kopiloom-<version>-full.nupkg`, a delta package after the first release,
-   `Kopiloom-win-Portable.zip`, `RELEASES` and `releases.win.json`.
+   It has `Kopiloom-Setup.exe` (the installer with the options window), `Kopiloom-win-Setup.exe` (Velopack's own),
+   `Kopiloom-<version>-full.nupkg`, a delta package after the first release, `Kopiloom-win-Portable.zip`, `RELEASES`
+   and `releases.win.json`.
 
 ## When the workflow fails
 
@@ -61,6 +62,41 @@ release happens only when the owner asks for one.
 - A failure during upload can leave a draft release with some files. Delete it before running again:
   `gh release delete v0.2.0 --yes`, and the tag if one was made: `git push origin :refs/tags/v0.2.0`.
 - Fix the cause, push, and run the workflow again with the same version.
+
+## The two installers
+
+- `Kopiloom-Setup.exe` is `src\Kopiloom.Setup` (NativeAOT, about 4 MB) with Velopack's `Kopiloom-win-Setup.exe`
+  appended, followed by the appended file's length and the marker `KOPISETP`. `Release.ps1` joins them. It shows the
+  options window, or takes the options on the command line (README, "Installing from scripts and tools"), writes the
+  choices to the settings file, stops a running agent with its jobs left to resume, and runs Velopack's setup with
+  `--silent --installto <folder>`.
+- When Kopiloom is already installed it always passes the existing folder: Velopack's setup without `--installto`
+  installs a second copy in the default folder.
+- Velopack's setup does not start the app after a silent install, so `Kopiloom-Setup.exe` starts it.
+- The shortcuts are Velopack's (desktop and Start menu); the app removes the ones the settings turn off each time it
+  starts, so an update cannot bring one back.
+
+## Code signing
+
+Not set up yet. Without it, SmartScreen shows "Windows protected your PC" for both installers until enough people
+have run them. A certificate does not remove that warning at once either: SmartScreen still builds a reputation
+for the publisher, but a signed file builds it faster and keeps it across versions.
+
+**What the owner needs to do:** get a code-signing certificate in their own name. A certificate authority checks the
+owner's identity (a passport or national ID), so nobody else can do this step. The choices:
+
+- **Azure Trusted Signing** (Microsoft): about US$10 a month, signs in the cloud, works well with GitHub Actions.
+  Individual developers can use it only in some countries; check the current list before choosing it.
+- **An OV code-signing certificate** from a certificate authority such as Certum, Sectigo or SSL.com: roughly
+  US$60–300 a year. Since June 2023 the key must stay on a hardware token or in the authority's cloud signing
+  service. To sign on GitHub's runner, pick one with a cloud signing service (for example SSL.com eSigner or Certum
+  SimplySign), not a USB token.
+
+**Then, to turn signing on:** add a repository secret `KOPILOOM_SIGN_PARAMS` with signtool.exe's options for that
+certificate. The workflow passes it to `Release.ps1`, which gives it to `vpk pack --signParams` (the app's files and
+`Kopiloom-win-Setup.exe`) and signs `Kopiloom-Setup.exe` with the Windows SDK's signtool. A cloud signing service may
+also need its own login step in the workflow (for Azure Trusted Signing, `azure/login` and the signing client);
+add it when the certificate is chosen.
 
 ## Taking a release back
 
@@ -79,9 +115,9 @@ For tests only (step 4 above), never to publish.
 
 ## What users see
 
-- **Install:** Setup.exe shows a splash, installs to `%LocalAppData%\Kopiloom` without an admin prompt, adds
-  a Start menu shortcut and an entry in Settings > Apps, adds the Explorer menu entries and the logon entry,
-  then opens the dashboard.
+- **Install:** Kopiloom-Setup.exe asks for the folder (default `%LocalAppData%\Kopiloom`), the shortcuts, starting
+  at sign-in and the Explorer menu entries, installs without an admin prompt, adds an entry in Settings > Apps, then
+  opens the dashboard.
 - **Data:** the journal, settings and logs live in `%AppData%\Kopiloom` and `%LocalAppData%\Kopiloom\logs`,
   and survive updates. Uninstalling keeps the journal and settings, so a reinstall can carry on with paused jobs.
 - **Updates:** checked when the dashboard opens, at most once every 20 hours (About page: turn off, or check

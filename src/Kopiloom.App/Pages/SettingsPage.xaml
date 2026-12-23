@@ -47,6 +47,20 @@
                     </tk:SettingsExpander.Items>
                 </tk:SettingsExpander>
 
+                <TextBlock Text="Shortcuts" Style="{StaticResource GroupHeaderStyle}" />
+                <tk:SettingsCard x:Name="DesktopCard" Header="Shortcut on the desktop">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE7F4;" />
+                    </tk:SettingsCard.HeaderIcon>
+                    <ToggleSwitch x:Name="DesktopToggle" Toggled="OnShortcutToggled" />
+                </tk:SettingsCard>
+                <tk:SettingsCard x:Name="StartMenuCard" Header="Shortcut in the Start menu">
+                    <tk:SettingsCard.HeaderIcon>
+                        <FontIcon Glyph="&#xE8FC;" />
+                    </tk:SettingsCard.HeaderIcon>
+                    <ToggleSwitch x:Name="StartMenuToggle" Toggled="OnShortcutToggled" />
+                </tk:SettingsCard>
+
                 <TextBlock Text="Interruptions" Style="{StaticResource GroupHeaderStyle}" />
                 <tk:SettingsCard Header="Start Kopiloom when I sign in"
                                  Description="Needed to carry on with jobs after a restart or shutdown. Kopiloom waits in the tray and uses almost no memory when idle.">
@@ -83,20 +97,14 @@
                     <ComboBox x:Name="WorkersBox" SelectionChanged="OnWorkersChanged" MinWidth="140" />
                 </tk:SettingsCard>
                 <tk:SettingsCard Header="When the destination has a different file with the same name"
-                                 Description="Used for jobs from Explorer and the command line. New job lets you choose each time.">
+                                 Description="The choice new jobs start with, from Explorer, the dashboard or the command line.">
                     <tk:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE8C8;" />
                     </tk:SettingsCard.HeaderIcon>
-                    <ComboBox x:Name="ConflictBox" SelectionChanged="OnConflictChanged" MinWidth="260">
-                        <ComboBoxItem Content="Leave it, and list the file as failed" Tag="Ask" />
-                        <ComboBoxItem Content="Skip the file" Tag="Skip" />
-                        <ComboBoxItem Content="Overwrite it" Tag="Overwrite" />
-                        <ComboBoxItem Content="Overwrite it if it is older" Tag="OverwriteIfOlder" />
-                        <ComboBoxItem Content="Keep both, renaming the new one" Tag="KeepBoth" />
-                    </ComboBox>
+                    <ComboBox x:Name="ConflictBox" SelectionChanged="OnConflictChanged" MinWidth="260" />
                 </tk:SettingsCard>
-                <tk:SettingsCard Header="Verify copies"
-                                 Description="Reads each copy back and compares it with its source. Safer, and slower: every file is read twice.">
+                <tk:SettingsCard Header="Compare each copy with its source afterwards"
+                                 Description="Reads each copy back and compares it with the original. Worth it for files that matter, or when a disk or the network has given trouble before. Copying takes about twice as long.">
                     <tk:SettingsCard.HeaderIcon>
                         <FontIcon Glyph="&#xE9D5;" />
                     </tk:SettingsCard.HeaderIcon>

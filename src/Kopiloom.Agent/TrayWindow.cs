@@ -13,7 +13,7 @@ sealed unsafe partial class TrayWindow
     const uint NIM_ADD = 0, NIM_MODIFY = 1, NIM_DELETE = 2, NIF_MESSAGE = 1, NIF_ICON = 2, NIF_TIP = 4, NIF_SHOWTIP = 0x80;
     const uint MF_STRING = 0, MF_GRAYED = 1, MF_SEPARATOR = 0x800, TPM_RIGHTBUTTON = 2, TPM_RETURNCMD = 0x100;
     const uint MB_YESNO = 4, MB_ICONQUESTION = 0x20, IDYES = 6;
-    const int CmdPauseAll = 1, CmdResumeAll = 2, CmdExit = 3, CmdOpen = 4;
+    const int CmdPauseAll = 1, CmdResumeAll = 2, CmdExit = 3, CmdOpen = 4, CmdFirstJob = 100, MaxJobsInMenu = 10;
 
     [StructLayout(LayoutKind.Sequential)]
     struct WNDCLASSEXW
@@ -226,6 +226,11 @@ sealed unsafe partial class TrayWindow
         nint menu = CreatePopupMenu();
         AppendMenu(menu, MF_STRING | MF_GRAYED, 0, Tooltip());
         AppendMenu(menu, MF_SEPARATOR, 0, null);
+        var jobs = manager.GetSnapshots(null).Where(j => !j.IsFinished).OrderByDescending(j => j.Status == Protocol.JobStatus.Running).ThenBy(j => j.Id)
+            .Take(MaxJobsInMenu).ToList();
+        for (int i = 0; i < jobs.Count; i++)
+            AppendMenu(menu, MF_STRING, CmdFirstJob + i, MenuText(jobs[i]));
+        if (jobs.Count > 0) AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, CmdOpen, "Open Kopiloom");
         AppendMenu(menu, MF_SEPARATOR, 0, null);
         AppendMenu(menu, MF_STRING, CmdPauseAll, "Pause all");
@@ -238,6 +243,11 @@ sealed unsafe partial class TrayWindow
         SetForegroundWindow(hwnd);
         int command = TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, point.X, point.Y, hwnd, 0);
         DestroyMenu(menu);
+        if (command >= CmdFirstJob && command - CmdFirstJob < jobs.Count)
+        {
+            startApp($"--show {jobs[command - CmdFirstJob].Id}");
+            return;
+        }
         switch (command)
         {
             case CmdOpen:
@@ -256,6 +266,26 @@ sealed unsafe partial class TrayWindow
                     PostMessage(hwnd, WM_CLOSE, 0, 0);
                 break;
         }
+    }
+
+    /// <summary>A job as one menu line, such as "Copying rea · 45%" or "Copying rea · counting files".</summary>
+    static string MenuText(Protocol.JobSnapshot s)
+    {
+        bool move = s.Operation == Protocol.JobOperation.Move;
+        string what = s.Sources.Count == 1 ? Path.GetFileName(s.Sources[0].TrimEnd('\\')) is { Length: > 0 } leaf ? leaf : s.Sources[0] : $"{s.Sources.Count} items";
+        string state = s.Status switch
+        {
+            Protocol.JobStatus.Queued => "queued",
+            Protocol.JobStatus.Paused or Protocol.JobStatus.PausedDiskFull => "paused",
+            Protocol.JobStatus.Interrupted => "interrupted",
+            _ when s.ConflictCount > 0 => "waiting for you",
+            _ when s.WaitingFor is not null => "waiting for the network",
+            _ when !s.ScanComplete => "counting files",
+            _ => s.TotalBytes > 0 ? $"{100.0 * s.DoneBytes / s.TotalBytes:0}%" : "starting",
+        };
+        string verb = s.Status == Protocol.JobStatus.Running ? (move ? "Moving" : "Copying") : (move ? "Move" : "Copy");
+        // An ampersand in a menu item marks the next letter as its access key.
+        return $"{verb} {what} · {state}".Replace("&", "&&");
     }
 
     [UnmanagedCallersOnly]

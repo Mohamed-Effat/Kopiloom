@@ -2,7 +2,8 @@
 <UserControl
     x:Class="Kopiloom.App.Controls.JobCard"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Kopiloom.App.Controls">
 
     <Border Style="{StaticResource CardStyle}">
         <StackPanel Spacing="6">
@@ -41,6 +42,8 @@
                 <TextBlock x:Name="PercentText" Style="{StaticResource CaptionTextBlockStyle}" HorizontalAlignment="Right"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </Grid>
+
+            <controls:ConflictPanel x:Name="Conflicts" Visibility="Collapsed" Margin="0,4,4,0" />
 
             <StackPanel x:Name="Details" Visibility="Collapsed" Spacing="4" Margin="0,4,4,0">
                 <Grid ColumnSpacing="12">

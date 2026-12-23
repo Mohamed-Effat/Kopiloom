@@ -6,7 +6,9 @@ namespace Kopiloom.Protocol;
 /// versions during an update: add values, do not rename them.</remarks>
 public enum JobOperation { Copy, Move }
 
-public enum JobConflict { Ask, Skip, Overwrite, OverwriteIfOlder, KeepBoth }
+/// <remarks><see cref="Ask"/> waits for the user to choose for each file; <see cref="LeaveFailed"/> lists the file as
+/// failed, to retry later.</remarks>
+public enum JobConflict { Ask, Skip, Overwrite, OverwriteIfOlder, KeepBoth, LeaveFailed }
 
 public enum JobStatus
 {
@@ -40,6 +42,7 @@ public enum JobStatus
 [JsonDerivedType(typeof(PickDestinationRequest), "pickDestination")]
 [JsonDerivedType(typeof(ClipboardRequest), "clipboard")]
 [JsonDerivedType(typeof(PasteRequest), "paste")]
+[JsonDerivedType(typeof(ResolveConflictRequest), "resolveConflict")]
 [JsonDerivedType(typeof(JobDetailsResponse), "jobDetails")]
 [JsonDerivedType(typeof(ItemsResponse), "items")]
 [JsonDerivedType(typeof(PickDestinationResponse), "pickDestinationReady")]
@@ -106,6 +109,12 @@ public sealed record PickDestinationRequest(JobOperation Operation, string Path)
 /// close together form one selection, which replaces the previous one.</summary>
 public sealed record ClipboardRequest(JobOperation Operation, string Path) : Request;
 
+/// <summary>The user's answer for a file whose name is already taken at the destination.</summary>
+/// <param name="ItemId">The file asked about; with <paramref name="ForAll"/>, any of them.</param>
+/// <param name="Choice">Skip, Overwrite or KeepBoth.</param>
+/// <param name="ForAll">Applies to every file of the job that is waiting or will conflict later.</param>
+public sealed record ResolveConflictRequest(long JobId, long? ItemId, JobConflict Choice, bool ForAll) : Request;
+
 /// <summary>Starts a job with the items of the last copy or cut; a cut is then forgotten.</summary>
 public sealed record PasteRequest(string Destination) : Request;
 
@@ -152,6 +161,11 @@ public sealed record JobInfo(
 
 public sealed record FailedItem(string Path, string Error);
 
+/// <param name="Path">The source's name followed by the path inside it.</param>
+/// <param name="Destination">The file already at the destination.</param>
+public sealed record ConflictQuestion(long ItemId, string Path, string Destination, long SourceSize, DateTime SourceLastWriteUtc,
+    long DestinationSize, DateTime DestinationLastWriteUtc);
+
 public enum ItemFilter { All, Failed, Skipped, Changed, NotDone, Done }
 
 public enum ItemStatus { Waiting, Copying, Done, Skipped, Failed }
@@ -191,6 +205,12 @@ public sealed record JobSnapshot
 
     /// <summary>Why the job stopped, when it stopped because of an error rather than finishing.</summary>
     public string? Error { get; init; }
+
+    /// <summary>Files waiting for the user to choose what to do about a file of the same name at the destination.</summary>
+    public int ConflictCount { get; init; }
+
+    /// <summary>The first of those files.</summary>
+    public ConflictQuestion? Conflict { get; init; }
 
     /// <summary>For a queued job, the job it waits for.</summary>
     public long? QueuedBehind { get; init; }

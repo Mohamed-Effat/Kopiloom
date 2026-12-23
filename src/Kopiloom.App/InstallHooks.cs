@@ -13,6 +13,9 @@ static class InstallHooks
         AgentProcess.SetAutostart(true);
     }
 
+    /// <remarks>Shortcuts are kept to the settings when the app starts (<see cref="Shortcuts.Apply"/>), because Setup
+    /// and updates make them again.</remarks>
+
     /// <summary>Registers the menu again in case this version changed its entries, and keeps the logon entry pointing here.</summary>
     public static void AfterUpdate()
     {
@@ -23,13 +26,15 @@ static class InstallHooks
     /// <summary>Stops the agent, whose files the update replaces, leaving running jobs to resume after it.</summary>
     public static void BeforeUpdate() => StopAgent(keepJobsActive: true);
 
-    /// <summary>Pauses every job, stops the agent and removes the menu and logon entries. The journal and settings in
+    /// <summary>Pauses every job, stops the agent and removes the menu and logon entries and the shortcuts. The journal and settings in
     /// <c>%AppData%\Kopiloom</c> stay, so a later install can carry on with paused jobs.</summary>
     public static void BeforeUninstall()
     {
         StopAgent(keepJobsActive: false);
         ExplorerMenu.UnregisterAll();
         AgentProcess.SetAutostart(false);
+        Shortcuts.Set(Shortcuts.DesktopPath, present: false);
+        Shortcuts.Set(Shortcuts.StartMenuPath, present: false);
     }
 
     /// <returns>False when the agent was still running after 25 seconds.</returns>

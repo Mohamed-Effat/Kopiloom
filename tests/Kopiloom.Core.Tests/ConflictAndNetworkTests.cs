@@ -36,7 +36,7 @@ public sealed class ConflictAndNetworkTests : IDisposable
     {
         var (_, existing) = Conflicting(Older);
         byte[] before = File.ReadAllBytes(existing);
-        long id = journal.CreateJob(Engine.Spec(Operation.Copy, src, dst, ConflictPolicy.Ask));
+        long id = journal.CreateJob(Engine.Spec(Operation.Copy, src, dst, ConflictPolicy.LeaveFailed));
 
         var (state, _) = await Engine.Run(journal, id);
 
@@ -49,7 +49,7 @@ public sealed class ConflictAndNetworkTests : IDisposable
     public async Task Retrying_a_conflict_with_overwrite_replaces_the_file()
     {
         var (file, existing) = Conflicting(Older);
-        long id = journal.CreateJob(Engine.Spec(Operation.Copy, src, dst, ConflictPolicy.Ask));
+        long id = journal.CreateJob(Engine.Spec(Operation.Copy, src, dst, ConflictPolicy.LeaveFailed));
         await Engine.Run(journal, id);
 
         Assert.Equal(1, journal.ResetFailed(id, ConflictPolicy.Overwrite));
@@ -94,6 +94,62 @@ public sealed class ConflictAndNetworkTests : IDisposable
         Assert.Equal(JobState.Done, state);
         Assert.Equal(before, File.ReadAllBytes(existing));
         Assert.Equal(File.ReadAllBytes(file), File.ReadAllBytes(Path.Combine(dst, "src", "a (2).txt")));
+    }
+
+    [Fact]
+    public async Task Asking_sets_conflicts_aside_copies_the_rest_and_applies_each_answer()
+    {
+        for (int i = 0; i < 30; i++) Tree.Write(src, $"f{i:00}.txt", 100 + i);
+        Tree.Write(dst, @"src\f03.txt", 7, seed: 5);
+        Tree.Write(dst, @"src\f10.txt", 8, seed: 5);
+        Tree.Write(dst, @"src\f20.txt", 9, seed: 5);
+        long id = journal.CreateJob(Engine.Spec(Operation.Copy, src, dst, ConflictPolicy.Prompt, workers: 2));
+        using var runner = new JobRunner(journal, id, Engine.Settings());
+        var run = runner.RunAsync(CancellationToken.None);
+
+        for (int i = 0; i < 500 && (runner.Progress.ConflictCount < 3 || runner.Progress.DoneFiles < 27); i++) await Task.Delay(10);
+        Assert.Equal(3, runner.Progress.ConflictCount);
+        Assert.Equal(27, runner.Progress.DoneFiles);
+        Assert.False(run.IsCompleted);
+        var first = runner.Progress.Conflicts[0];
+        Assert.Equal(@"src\f03.txt", first.Path);
+        Assert.Equal((103L, 7L), (first.SourceSize, first.DestinationSize));
+
+        Assert.Equal(1, runner.Resolve(first.ItemId, ConflictPolicy.KeepBoth, forAll: false));
+        Assert.Throws<InvalidOperationException>(() => runner.Resolve(first.ItemId, ConflictPolicy.Skip, forAll: false));
+        Assert.Equal(2, runner.Resolve(null, ConflictPolicy.Overwrite, forAll: true));
+        var state = await run;
+
+        Assert.Equal(JobState.Done, state);
+        Assert.Equal(7, new FileInfo(Path.Combine(dst, @"src\f03.txt")).Length);
+        Assert.Equal(103, new FileInfo(Path.Combine(dst, @"src\f03 (2).txt")).Length);
+        Assert.Equal(110, new FileInfo(Path.Combine(dst, @"src\f10.txt")).Length);
+        Assert.Equal(120, new FileInfo(Path.Combine(dst, @"src\f20.txt")).Length);
+        Assert.Equal(ConflictPolicy.Overwrite, journal.GetJob(id)!.Options.Conflict);
+    }
+
+    [Fact]
+    public async Task Pausing_with_many_files_queued_stops_promptly_and_resumes_the_rest()
+    {
+        for (int i = 0; i < 2000; i++) Tree.Write(src, $@"d{i % 20}\f{i}.txt", 50);
+        var expected = Tree.Snapshot(src);
+        long id = journal.CreateJob(Engine.Spec(Operation.Copy, src, dst, workers: 2));
+        using var pause = new CancellationTokenSource();
+        var settings = Engine.Settings(new ActAt(CrashPoint.AfterPlacedRecord, _ => pause.Cancel(), skip: 10));
+
+        JobState state;
+        JobProgress progress;
+        using (var runner = new JobRunner(journal, id, settings))
+        {
+            state = await runner.RunAsync(pause.Token);
+            progress = runner.Progress;
+        }
+
+        Assert.Equal(JobState.Paused, state);
+        Assert.True(progress.DoneFiles < 100, $"{progress.DoneFiles} files were copied after the pause.");
+        var (resumed, _) = await Engine.Run(journal, id);
+        Assert.Equal(JobState.Done, resumed);
+        Tree.AssertSame(expected, Path.Combine(dst, "src"));
     }
 
     [Fact]

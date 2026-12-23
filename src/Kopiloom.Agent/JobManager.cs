@@ -18,6 +18,9 @@ sealed class JobManager : IDisposable
         public SpeedMeter Meter { get; } = new(TimeSpan.FromSeconds(10));
         public double Speed { get; set; }
         public StopReason Reason { get; set; }
+
+        /// <summary>The app was opened for this run's first conflict.</summary>
+        public bool AskedAboutConflicts { get; set; }
         public Task Task { get; set; } = Task.CompletedTask;
     }
 
@@ -26,6 +29,7 @@ sealed class JobManager : IDisposable
     readonly KeepAwake keepAwake;
     readonly EngineSettings settings;
     readonly AgentSettings userSettings;
+    readonly Action<string> startApp;
     readonly Lock sync = new();
     readonly Dictionary<long, Running> running = [];
     readonly List<long> queued = [];
@@ -38,8 +42,11 @@ sealed class JobManager : IDisposable
     readonly Dictionary<long, ItemTotals> finishedTotals = [];
     readonly Timer speedTimer;
 
-    public JobManager(Journal journal, JournalQueries queries, KeepAwake keepAwake, EngineSettings settings, AgentSettings userSettings)
+    /// <param name="startApp">Starts <c>Kopiloom.exe</c> with the given arguments.</param>
+    public JobManager(Journal journal, JournalQueries queries, KeepAwake keepAwake, EngineSettings settings, AgentSettings userSettings,
+        Action<string> startApp)
     {
+        this.startApp = startApp;
         this.journal = journal;
         this.queries = queries;
         this.keepAwake = keepAwake;
@@ -57,9 +64,29 @@ sealed class JobManager : IDisposable
 
     void SampleSpeeds()
     {
+        var ask = new List<long>();
         lock (sync)
             foreach (var r in running.Values)
+            {
                 r.Speed = r.Meter.Sample(r.Runner.Progress.TransferredBytes);
+                if (!r.AskedAboutConflicts && r.Runner.Progress.ConflictCount > 0)
+                {
+                    r.AskedAboutConflicts = true;
+                    ask.Add(r.Job.Id);
+                }
+            }
+        // A job started from Explorer or the command line may have no window showing it, and a file waits for an answer.
+        foreach (long id in ask) startApp($"--show {id}");
+    }
+
+    public void ResolveConflict(ResolveConflictRequest request)
+    {
+        JobRunner runner;
+        lock (sync)
+            runner = running.TryGetValue(request.JobId, out var r) ? r.Runner
+                : throw new InvalidOperationException($"Job {request.JobId} is not running, so it has no file waiting for a choice.");
+        int count = runner.Resolve(request.ItemId, Snapshots.FromProtocol(request.Choice), request.ForAll);
+        Log.Write($"Job {request.JobId}: {request.Choice} chosen for {count} file(s){(request.ForAll ? " and later conflicts" : "")}.");
     }
 
     /// <summary>Queues every job that was running when the agent last stopped.</summary>

@@ -129,7 +129,7 @@ public static class Engine
         return reachable is null ? settings : settings with { IsReachable = reachable };
     }
 
-    public static JobSpec Spec(Operation op, string source, string destination, ConflictPolicy conflict = ConflictPolicy.Ask, int workers = 1, bool verify = false) =>
+    public static JobSpec Spec(Operation op, string source, string destination, ConflictPolicy conflict = ConflictPolicy.LeaveFailed, int workers = 1, bool verify = false) =>
         new(op, [source], destination, new JobOptions { Workers = workers, Conflict = conflict, Verify = verify });
 
     public static async Task<(JobState State, JobProgress Progress)> Run(Journal journal, long jobId, EngineSettings? settings = null)

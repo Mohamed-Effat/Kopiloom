@@ -35,6 +35,17 @@ public sealed class JobProgress
     /// <summary>Files being copied right now, shown as source name and relative path.</summary>
     public IReadOnlyCollection<string> Current => [.. current.Values];
 
+    readonly ConcurrentDictionary<long, ConflictInfo> conflicts = new();
+
+    /// <summary>Files waiting for the user to choose, oldest first.</summary>
+    public IReadOnlyList<ConflictInfo> Conflicts => [.. conflicts.Values.OrderBy(c => c.ItemId)];
+
+    public int ConflictCount => conflicts.Count;
+
+    internal void AddConflict(ConflictInfo conflict) => conflicts[conflict.ItemId] = conflict;
+
+    internal void RemoveConflict(long itemId) => conflicts.TryRemove(itemId, out _);
+
     internal void AddTotal(long files, long bytes)
     {
         Interlocked.Add(ref totalFiles, files);

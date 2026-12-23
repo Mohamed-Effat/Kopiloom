@@ -47,6 +47,9 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   reread by the agent on `ReloadSettingsRequest`.
 - The dashboard's queries use `JournalQueries`, a second read-only SQLite connection, so they never block the
   journal writer.
+- `src\Kopiloom.Setup` - NativeAOT `KopiloomSetup.exe`, the installer with the options window. `Release.ps1` appends
+  Velopack's `Kopiloom-win-Setup.exe` to it to make `Kopiloom-Setup.exe`. Never run it to install on the dev PC: the
+  owner's own Kopiloom is installed there, and it would be updated.
 - `src\Assets` - the icon, drawn by `tools\build\Make-Icon.ps1`; every exe embeds it.
 - `src\app.manifest` - shared by every exe; turns on long paths.
 - `prototype\Copy-Resumable.ps1` - the robocopy script the app grew out of.
@@ -64,6 +67,10 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   agent reads the user's real settings file and its defaults change the jobs.
 - **Run tests with `--blame-hang-timeout`.** Without it a hung test (an engine wait that never ends) blocks the
   run forever instead of failing.
+- **Locked screen:** while the owner's screen is locked or off, WinUI draws nothing and every capture is black. The
+  UI Automation tree still has every control, its text and its actions; check through that.
+- **Editing C# with Python scripts:** in a normal Python string, `\a`, `\b` and `\f` become control characters, which
+  has silently broken test paths such as `@"C:\a"`. Use raw strings or double the backslashes.
 - **Window captures for checking the UI:** a capture tool must be per-monitor DPI aware
   (`SetThreadDpiAwarenessContext(-4)`), or Windows hands it a scaled-down window size and the image is clipped.
 

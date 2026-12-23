@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Kopiloom.App.Models;
 using Kopiloom.Protocol;
@@ -16,6 +17,7 @@ public sealed partial class JobDetailsView : UserControl
     readonly DispatcherTimer refreshTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     readonly DispatcherTimer searchTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     readonly List<FileRow> files = [];
+    readonly ObservableCollection<FolderRow> folders = [];
     DashboardWindow? window;
     JobRow? row;
     JobDetails? details;
@@ -32,6 +34,11 @@ public sealed partial class JobDetailsView : UserControl
         Label(ReportButton, "Save a report as Markdown");
         Label(RemoveButton, "Remove from the list");
         FilterBox.SelectedIndex = 0;
+        FolderList.ItemsSource = folders;
+        Conflicts.Answered += (item, choice, all) =>
+        {
+            if (row is not null) _ = SendAsync(new ResolveConflictRequest(row.Id, item, choice, all), reloadAfter: false);
+        };
         refreshTimer.Tick += (_, _) => _ = LoadDetailsAsync();
         searchTimer.Tick += (_, _) => { searchTimer.Stop(); _ = LoadFilesAsync(reset: true); };
     }
@@ -54,7 +61,7 @@ public sealed partial class JobDetailsView : UserControl
         files.Clear();
         filesLoaded = false;
         FileList.ItemsSource = null;
-        FolderList.ItemsSource = null;
+        folders.Clear();
         HideError();
         OnRowChanged(job);
         _ = LoadDetailsAsync();
@@ -85,6 +92,7 @@ public sealed partial class JobDetailsView : UserControl
         Bar.ShowPaused = r.ShowPaused;
         Bar.ShowError = r.ShowError;
         StatusText.Text = r.Describe();
+        Conflicts.Show(r.ConflictCount, r.Status == JobStatus.Running ? r.Conflict : null);
 
         string plus = r.ScanComplete ? "" : "+";
         FilesText.Text = $"Files: {r.DoneFiles:N0} of {r.TotalFiles:N0}{plus}";
@@ -108,7 +116,11 @@ public sealed partial class JobDetailsView : UserControl
 
         Graph.Visibility = r.Speeds.Count >= 2 ? Visibility.Visible : Visibility.Collapsed;
         Graph.Show(r.Speeds);
-        if (!r.IsFinished && !r.IsPaused) { if (!refreshTimer.IsEnabled) refreshTimer.Start(); }
+        // Folder totals move only while files are being copied: not for a queued or paused job, nor while the job
+        // waits for the network.
+        bool moving = r.Status == JobStatus.Running && r.WaitingFor is null;
+        if (moving && !refreshTimer.IsEnabled) refreshTimer.Start();
+        else if (!moving) refreshTimer.Stop();
     }
 
     async Task LoadDetailsAsync()
@@ -124,12 +136,10 @@ public sealed partial class JobDetailsView : UserControl
             // A running job's numbers come from the live snapshots; the others take the journal's, such as a new
             // finish time after a retry.
             if (loaded.Info.Status != JobStatus.Running) job.Update(loaded.Info);
-            OptionsText.Text = $"Options: {Format.Count(loaded.Workers, "file", "files")} at once · {(loaded.Verify ? "copies verified" : "copies not verified")} · existing different files: {ConflictText(loaded.Conflict)}";
-            FolderList.ItemsSource = loaded.Folders.Select(f => new FolderRow(f)).ToList();
+            OptionsText.Text = $"Options: {Format.Count(loaded.Workers, "file", "files")} at once · {(loaded.Verify ? "copies compared with the originals" : "copies not compared")} · a different file with the same name: {Choices.Describe(loaded.Conflict)}";
+            UpdateFolders(loaded.Folders);
             if (Tabs.SelectedItem == FoldersTab) ShowListState(loaded.Folders.Count, loaded.Folders.Count, "No files yet.");
             OnRowChanged(job);
-            // A job that is not moving changes only through the user's own actions, which reload it.
-            if (job.IsFinished || job.IsPaused) refreshTimer.Stop();
         }
         catch (Exception e) when (e is AgentException or TimeoutException or IOException)
         {
@@ -137,14 +147,25 @@ public sealed partial class JobDetailsView : UserControl
         }
     }
 
-    static string ConflictText(JobConflict c) => c switch
+    /// <summary>Changes the rows in place, adding and removing only what differs.</summary>
+    void UpdateFolders(IReadOnlyList<FolderProgress> latest)
     {
-        JobConflict.Skip => "skip",
-        JobConflict.Overwrite => "overwrite",
-        JobConflict.OverwriteIfOlder => "overwrite if older",
-        JobConflict.KeepBoth => "keep both",
-        _ => "leave as failed",
-    };
+        var byName = folders.ToDictionary(f => f.Name);
+        var wanted = latest.Select(f => (Row: byName.TryGetValue(f.IsLooseFiles ? $"Files in {f.Name}" : f.Name, out var r) ? r : null, Progress: f)).ToList();
+        for (int i = folders.Count - 1; i >= 0; i--)
+            if (!wanted.Any(w => w.Row == folders[i])) folders.RemoveAt(i);
+        for (int i = 0; i < wanted.Count; i++)
+        {
+            var (existing, progress) = wanted[i];
+            if (existing is not null)
+            {
+                existing.Update(progress);
+                int at = folders.IndexOf(existing);
+                if (at != i) folders.Move(at, i);
+            }
+            else folders.Insert(i, new FolderRow(progress));
+        }
+    }
 
     // ---- Folders and files ----
 
@@ -329,6 +350,7 @@ public sealed partial class JobDetailsView : UserControl
     {
         if (row is null) return;
         long id = row.Id;
+        if (!await Dialogs.ConfirmRemoveAsync(XamlRoot, 1)) return;
         try
         {
             await Agent.RequestAsync<OkResponse>(new RemoveJobsRequest([id]));

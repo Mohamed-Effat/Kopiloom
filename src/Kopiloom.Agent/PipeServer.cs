@@ -97,6 +97,9 @@ sealed class PipeServer(JobManager manager, ShellRequests shell, AgentSettings s
             case ClipboardRequest clip:
                 shell.AddToClipboard(clip);
                 return new OkResponse();
+            case ResolveConflictRequest resolve:
+                manager.ResolveConflict(resolve);
+                return new OkResponse();
             case PasteRequest paste:
                 return shell.Paste(paste);
             case WatchRequest or ShutdownRequest:

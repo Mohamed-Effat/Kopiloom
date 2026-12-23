@@ -18,6 +18,10 @@ static class Program
           kopi resume <job|all>                            Continue a paused or interrupted job
           kopi cancel <job>                                Stop a job; finished files stay
           kopi retry <job> [--conflict <policy>]           Try a job's failed files again
+          kopi resolve <job> replace|skip|keep-both [--first]
+                                                           Answer files that wait because the destination
+                                                           has a different file with the same name; every
+                                                           such file of the job, or only the first one
           kopi errors <job>                                List a job's failed files
           kopi autostart on|off                            Start Kopiloom at logon, resuming jobs
           kopi menu on|off|status                          Show or hide Kopiloom in Explorer's right-click menu
@@ -28,8 +32,10 @@ static class Program
                                share and 4 otherwise)
           --verify             Compare each copy with its source after copying
           --conflict <policy>  When the destination has a different file with the same name:
-                               ask (leaves it failed), skip, overwrite, older, keep-both. The default
+                               ask (wait for a choice, in the Kopiloom window or kopi resolve), skip,
+                               overwrite, older, keep-both, or fail (list it as failed). The default
                                comes from the settings, and is ask until changed there
+          --queue              Run after every job that is running or queued now
           --detach             Return once the job has started instead of showing its progress
           --no-agent           Run the job in this window instead of the background agent
 
@@ -70,6 +76,7 @@ static class Program
         "resume" => ResumeAsync(args[1..]),
         "cancel" => WithAgent(async c => { await c.RequestAsync<OkResponse>(new CancelRequest(JobId(args[1..]))); Console.WriteLine("Cancelled. Files already finished stay at the destination."); return Exit.Done; }),
         "retry" => RetryAsync(args[1..]),
+        "resolve" => ResolveAsync(args[1..]),
         "errors" => WithAgent(c => ListErrorsAsync(c, JobId(args[1..]))),
         "autostart" => Task.FromResult(Autostart(args[1..])),
         "menu" => Task.FromResult(Menu(args[1..])),
@@ -97,7 +104,7 @@ static class Program
         var paths = new List<string>();
         int? workers = null;
         bool? verify = null;
-        bool detach = false, noAgent = false;
+        bool detach = false, noAgent = false, afterOthers = false;
         JobConflict? conflict = null;
         for (int i = 0; i < args.Length; i++)
         {
@@ -110,6 +117,7 @@ static class Program
                 case "--verify": verify = true; break;
                 case "--conflict": conflict = ParseConflict(Next(args, ref i)); break;
                 case "--detach": detach = true; break;
+                case "--queue": afterOthers = true; break;
                 case "--no-agent": noAgent = true; break;
                 case "--wait": break;
                 default:
@@ -126,7 +134,7 @@ static class Program
             if (!File.Exists(source) && !Directory.Exists(source))
                 throw new UsageException($"Source not found: {source}");
 
-        var request = new StartJobRequest(operation, sources, destination, workers, verify, conflict);
+        var request = new StartJobRequest(operation, sources, destination, workers, verify, conflict, afterOthers);
         if (noAgent) return RunInProcess(request);
 
         using var client = await AgentProcess.ConnectOrStartAsync();
@@ -145,6 +153,7 @@ static class Program
         "overwrite" => JobConflict.Overwrite,
         "older" => JobConflict.OverwriteIfOlder,
         "keep-both" => JobConflict.KeepBoth,
+        "fail" => JobConflict.LeaveFailed,
         _ => throw new UsageException($"Unknown conflict policy {value}."),
     };
 
@@ -169,6 +178,40 @@ static class Program
             return Exit.Done;
         }
         return await WatchAsync(client, id.Value);
+    }
+
+    /// <summary>Answers the files of a job that wait because a different file of the same name is at the destination.</summary>
+    static async Task<Exit> ResolveAsync(string[] args)
+    {
+        if (args.Length < 2) throw new UsageException("Use: kopi resolve <job> replace|skip|keep-both [--first]");
+        long id = JobId(args[..1]);
+        var choice = args[1].ToLowerInvariant() switch
+        {
+            "replace" or "overwrite" => JobConflict.Overwrite,
+            "skip" => JobConflict.Skip,
+            "keep-both" => JobConflict.KeepBoth,
+            "older" => JobConflict.OverwriteIfOlder,
+            _ => throw new UsageException($"Unknown choice {args[1]}; use replace, skip, keep-both or older."),
+        };
+        bool firstOnly = args.Skip(2).Any(a => a.Equals("--first", StringComparison.OrdinalIgnoreCase));
+        using var client = await AgentProcess.ConnectOrStartAsync();
+        long? item = null;
+        if (firstOnly)
+        {
+            var job = await FirstSnapshotAsync(client, id);
+            item = job.Conflict?.ItemId ?? throw new UsageException($"Job {id} has no file waiting for a choice.");
+        }
+        await client.RequestAsync<OkResponse>(new ResolveConflictRequest(id, item, choice, ForAll: !firstOnly));
+        Console.WriteLine(firstOnly ? "Done for that file." : $"Done for every file of job {id} that is or will be in the way.");
+        return Exit.Done;
+    }
+
+    static async Task<JobSnapshot> FirstSnapshotAsync(AgentClient client, long id)
+    {
+        var first = new TaskCompletionSource<JobSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.Snapshot += e => { if (e.Jobs.FirstOrDefault(j => j.Id == id) is { } s) first.TrySetResult(s); };
+        await client.RequestAsync<OkResponse>(new WatchRequest(id));
+        return await first.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     static async Task<Exit> RetryAsync(string[] args)
@@ -352,7 +395,8 @@ static class Program
         {
             Workers = request.Workers ?? defaults.DefaultWorkers ?? (request.Sources.Any(s => s.StartsWith(@"\\", StringComparison.Ordinal)) ? 8 : 4),
             Verify = request.Verify ?? defaults.VerifyByDefault,
-            Conflict = Snapshots.FromProtocol(request.Conflict ?? defaults.DefaultConflict),
+            // Nothing could answer a question in this window, so a file in the way is listed as failed instead.
+            Conflict = Snapshots.FromProtocol(request.Conflict ?? defaults.DefaultConflict) is var c && c == ConflictPolicy.Prompt ? ConflictPolicy.LeaveFailed : c,
         });
         using var journal = new Journal(Journal.DefaultPath);
         long id = journal.FindUnfinished(spec)?.Id ?? journal.CreateJob(spec);
@@ -399,7 +443,9 @@ sealed class ProgressDisplay
         string eta = s.BytesPerSecond > 0 && s.ScanComplete ? $"  ETA {Duration(TimeSpan.FromSeconds((total - done) / s.BytesPerSecond))}" : "";
         string scanning = s.ScanComplete ? "" : " (still counting)";
         string queued = s.Status == JobStatus.Queued ? "  queued behind another job on the same disk" : "";
-        string waiting = s.WaitingFor is { } w ? $"  waiting for {w}" : "";
+        string waiting = s.WaitingFor is { } w ? $"  waiting for {w}"
+            : s.ConflictCount > 0 ? $"  {s.ConflictCount:N0} file(s) already at the destination: choose in the Kopiloom window or with \"kopi resolve {s.Id}\""
+            : "";
         string failed = s.FailedItems > 0 ? $"  {s.FailedItems:N0} failed" : "";
         string line = $"[{bar}] {fraction * 100,5:0.0}%  {Size(done)} / {Size(total)}{scanning}  {s.DoneFiles:N0} / {s.TotalFiles:N0} files  {Size((long)s.BytesPerSecond)}/s{eta}{failed}{queued}{waiting}{(status is null ? "" : $"  {status}")}";
 

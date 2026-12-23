@@ -24,6 +24,11 @@ public static class Snapshots
         Current = progress is null ? [] : [.. progress.Current],
         DiskFullNeeds = progress?.DiskFullNeeds,
         Error = error,
+        ConflictCount = progress?.ConflictCount ?? 0,
+        Conflict = progress?.Conflicts.FirstOrDefault() is { } c
+            ? new ConflictQuestion(c.ItemId, c.Path, c.Destination, c.SourceSize, new DateTime(c.SourceLastWriteTicks, DateTimeKind.Utc),
+                c.DestinationSize, new DateTime(c.DestinationLastWriteTicks, DateTimeKind.Utc))
+            : null,
     };
 
     public static JobInfo Info(JobRecord job, JobStatus status) => new(
@@ -83,7 +88,8 @@ public static class Snapshots
         ConflictPolicy.Overwrite => JobConflict.Overwrite,
         ConflictPolicy.OverwriteIfOlder => JobConflict.OverwriteIfOlder,
         ConflictPolicy.KeepBoth => JobConflict.KeepBoth,
-        _ => JobConflict.Ask,
+        ConflictPolicy.Prompt => JobConflict.Ask,
+        _ => JobConflict.LeaveFailed,
     };
 
     /// <summary>The status of a job that is not running.</summary>
@@ -107,7 +113,8 @@ public static class Snapshots
         JobConflict.Overwrite => ConflictPolicy.Overwrite,
         JobConflict.OverwriteIfOlder => ConflictPolicy.OverwriteIfOlder,
         JobConflict.KeepBoth => ConflictPolicy.KeepBoth,
-        _ => ConflictPolicy.Ask,
+        JobConflict.LeaveFailed => ConflictPolicy.LeaveFailed,
+        _ => ConflictPolicy.Prompt,
     };
 
     /// <summary>Counts read from the journal, for a job that is not running.</summary>

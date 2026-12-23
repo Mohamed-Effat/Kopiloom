@@ -52,6 +52,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ inputs.version }}
           DRAFT: ${{ inputs.draft }}
+          # signtool.exe's signing options; empty until a code-signing certificate is set up (docs/releasing.md).
+          KOPILOOM_SIGN_PARAMS: ${{ secrets.KOPILOOM_SIGN_PARAMS }}
         run: |
           if ($env:DRAFT -eq 'true') {
             ./tools/release/Release.ps1 -Version $env:VERSION -Publish -Draft

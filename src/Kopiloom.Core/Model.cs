@@ -6,14 +6,19 @@ public enum Operation { Copy = 0, Move = 1 }
 /// A file with the same size and last-write time is always treated as already copied.</summary>
 public enum ConflictPolicy
 {
-    /// <summary>Leave the item failed with a conflict error, for the user to decide.</summary>
-    Ask = 0,
+    /// <summary>Leave the item failed with a conflict error, for the user to retry later.</summary>
+    LeaveFailed = 0,
     Skip = 1,
     Overwrite = 2,
     OverwriteIfOlder = 3,
     /// <summary>Copy under a free name such as <c>name (2).ext</c>.</summary>
     KeepBoth = 4,
+    /// <summary>Set the item aside and wait for the user to choose, while the other files carry on.</summary>
+    Prompt = 5,
 }
+
+/// <summary>A file waiting for the user to choose what to do about a different file of the same name at the destination.</summary>
+public sealed record ConflictInfo(long ItemId, string Path, string Destination, long SourceSize, long SourceLastWriteTicks, long DestinationSize, long DestinationLastWriteTicks);
 
 public enum JobState
 {
@@ -48,7 +53,7 @@ public sealed record JobOptions
 {
     public int Workers { get; init; } = 8;
     public bool Verify { get; init; }
-    public ConflictPolicy Conflict { get; init; } = ConflictPolicy.Ask;
+    public ConflictPolicy Conflict { get; init; } = ConflictPolicy.LeaveFailed;
 }
 
 public sealed record JobSpec(Operation Operation, IReadOnlyList<string> Sources, string Destination, JobOptions Options);

@@ -7,6 +7,7 @@
     <Project Path="src/Kopiloom.Cli/Kopiloom.Cli.csproj" />
     <Project Path="src/Kopiloom.Core/Kopiloom.Core.csproj" />
     <Project Path="src/Kopiloom.Protocol/Kopiloom.Protocol.csproj" />
+    <Project Path="src/Kopiloom.Setup/Kopiloom.Setup.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Kopiloom.Agent.Tests/Kopiloom.Agent.Tests.csproj" />

@@ -39,7 +39,7 @@ public sealed class DashboardAgentTests : IDisposable
         Tree.Write(dst, @"src\d1\f1.txt", 8, seed: 3);
         agent.Start();
         using var client = await agent.ConnectAsync();
-        long id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst, Conflict: JobConflict.Ask))).JobId;
+        long id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst, Conflict: JobConflict.LeaveFailed))).JobId;
         Assert.Equal(JobStatus.DoneWithErrors, (await AgentHost.WaitForAsync(client, id, AgentHost.Finished)).Status);
 
         var details = (await client.RequestAsync<JobDetailsResponse>(new GetJobDetailsRequest(id))).Details;
@@ -65,6 +65,27 @@ public sealed class DashboardAgentTests : IDisposable
         await client.RequestAsync<OkResponse>(new RemoveJobsRequest([id]));
         Assert.DoesNotContain((await client.RequestAsync<JobsResponse>(new ListJobsRequest())).Jobs, j => j.Id == id);
         Assert.True(File.Exists(Path.Combine(dst, @"src\d3\f3.txt")));
+    }
+
+    [Fact]
+    public async Task A_file_in_the_way_waits_for_an_answer_sent_through_the_agent()
+    {
+        for (int i = 0; i < 10; i++) Tree.Write(src, $"f{i}.txt", 100 + i);
+        Tree.Write(dst, @"src\f4.txt", 7, seed: 3);
+        agent.Start();
+        using var client = await agent.ConnectAsync();
+        long id = (await client.RequestAsync<StartJobResponse>(new StartJobRequest(JobOperation.Copy, [src], dst, Conflict: JobConflict.Ask))).JobId;
+
+        JobSnapshot snapshot;
+        do snapshot = await SnapshotAsync(client, id);
+        while (snapshot.ConflictCount == 0 && snapshot.Status == JobStatus.Running);
+        Assert.Equal(1, snapshot.ConflictCount);
+        Assert.Equal(@"src\f4.txt", snapshot.Conflict!.Path);
+        Assert.Equal(7, snapshot.Conflict.DestinationSize);
+
+        await client.RequestAsync<OkResponse>(new ResolveConflictRequest(id, snapshot.Conflict.ItemId, JobConflict.Overwrite, ForAll: false));
+        Assert.Equal(JobStatus.Done, (await AgentHost.WaitForAsync(client, id, AgentHost.Finished)).Status);
+        Assert.Equal(104, new FileInfo(Path.Combine(dst, @"src\f4.txt")).Length);
     }
 
     [Fact]

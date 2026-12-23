@@ -27,12 +27,19 @@ public sealed partial class SettingsPage : Page
         UpdateEntryCards();
 
         AutostartToggle.IsOn = AgentProcess.AutostartEnabled;
+        DesktopToggle.IsOn = File.Exists(Shortcuts.DesktopPath);
+        StartMenuToggle.IsOn = File.Exists(Shortcuts.StartMenuPath);
+        if (!Updater.IsInstalled)
+        {
+            DesktopCard.IsEnabled = StartMenuCard.IsEnabled = false;
+            DesktopCard.Description = StartMenuCard.Description = "Only for a copy installed with Setup.";
+        }
         Select(AfterRestartBox, s.AfterRestart.ToString());
         AwakeToggle.IsOn = s.KeepAwake;
         WorkersBox.Items.Add(new ComboBoxItem { Content = "Automatic", Tag = 0 });
         foreach (int n in WorkerChoices) WorkersBox.Items.Add(new ComboBoxItem { Content = n.ToString(), Tag = n });
         WorkersBox.SelectedIndex = s.DefaultWorkers is { } w && Array.IndexOf(WorkerChoices, w) is >= 0 and var i ? i + 1 : 0;
-        Select(ConflictBox, s.DefaultConflict.ToString());
+        Choices.FillConflicts(ConflictBox, s.DefaultConflict);
         VerifyToggle.IsOn = s.VerifyByDefault;
         CloseToggle.IsOn = s.CloseWhenDone;
         Select(ThemeBox, s.Theme.ToString());
@@ -116,6 +123,18 @@ public sealed partial class SettingsPage : Page
 
     // ---- The rest ----
 
+    void OnShortcutToggled(object sender, RoutedEventArgs e)
+    {
+        if (loading) return;
+        bool desktop = DesktopToggle.IsOn, startMenu = StartMenuToggle.IsOn;
+        App.UpdateSettings(s =>
+        {
+            s.DesktopShortcut = desktop;
+            s.StartMenuShortcut = startMenu;
+        });
+        Shortcuts.Apply(App.Settings);
+    }
+
     void OnAutostartToggled(object sender, RoutedEventArgs e)
     {
         if (!loading) AgentProcess.SetAutostart(AutostartToggle.IsOn);
@@ -138,7 +157,9 @@ public sealed partial class SettingsPage : Page
 
     void OnConflictChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!loading && Enum.TryParse<JobConflict>(SelectedTag(ConflictBox), out var v)) App.UpdateSettings(s => s.DefaultConflict = v);
+        if (loading) return;
+        var choice = Choices.SelectedConflict(ConflictBox);
+        App.UpdateSettings(s => s.DefaultConflict = choice);
     }
 
     void OnVerifyToggled(object sender, RoutedEventArgs e)

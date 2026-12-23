@@ -56,6 +56,7 @@ public partial class App : Application
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
         ui = DispatcherQueue.GetForCurrentThread();
+        Shortcuts.Apply(Settings);
         agent = new AgentConnection(ui);
         agent.Start();
         Handle(startArgs);

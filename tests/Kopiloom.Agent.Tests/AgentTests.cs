@@ -25,16 +25,18 @@ public sealed class ProtocolTests
         new RemoveJobsRequest([1, 2]),
         new ReloadSettingsRequest(),
         new ShutdownRequest(KeepJobsActive: true),
-        new PickDestinationRequest(JobOperation.Move, @"C:"),
-        new ClipboardRequest(JobOperation.Copy, @"C:"),
-        new PasteRequest(@"D:"),
-        new PickDestinationResponse(JobOperation.Copy, [@"C:", @"C:"]),
-        new ItemsResponse([new JobItem(9, @"src.txt", false, 100, ItemStatus.Failed, "Access is denied.", null)], 1),
+        new PickDestinationRequest(JobOperation.Move, @"C:\a"),
+        new ClipboardRequest(JobOperation.Copy, @"C:\a"),
+        new PasteRequest(@"D:\b"),
+        new ResolveConflictRequest(3, 1L << 32, JobConflict.KeepBoth, ForAll: true),
+        new PickDestinationResponse(JobOperation.Copy, [@"C:\a", @"C:\b"]),
+        new ItemsResponse([new JobItem(9, @"src\a.txt", false, 100, ItemStatus.Failed, "Access is denied.", null)], 1),
         new JobDetailsResponse(new JobDetails(
             new JobInfo(1, JobOperation.Move, ["a"], "b", JobStatus.Done, DateTime.UtcNow, DateTime.UtcNow) { TotalFiles = 3, DoneBytes = 7 },
             8, true, JobConflict.Skip, [new FolderProgress(@"src\sub", false, 3, 30, 1, 10, 1)], 2)),
         new SnapshotEvent([new JobSnapshot { Id = 2, Operation = JobOperation.Copy, Sources = ["a"], Destination = "b", Status = JobStatus.Running,
-            TotalBytes = 10, DoneBytes = 4, WaitingFor = @"\\server\share", Current = ["a\\x.bin"], QueuedBehind = 1, AfterOthers = true }]),
+            TotalBytes = 10, DoneBytes = 4, WaitingFor = @"\\server\share", Current = ["a\\x.bin"], QueuedBehind = 1, AfterOthers = true,
+            ConflictCount = 2, Conflict = new ConflictQuestion(9, @"src\a.txt", @"D:\dst\src\a.txt", 10, DateTime.UtcNow, 20, DateTime.UtcNow) }]),
     ];
 
     [Theory]

@@ -1,8 +1,6 @@
 using Kopiloom.Protocol;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage.Pickers;
 
 namespace Kopiloom.App.Controls;
 
@@ -24,27 +22,12 @@ public sealed partial class DestinationCard : UserControl
         string? parent = Path.GetDirectoryName(items[0].TrimEnd('\\'));
         FromText.Text = parent is null ? "" : $"from {parent}";
         StartButton.Content = operation == JobOperation.Move ? "Move" : "Copy";
-        foreach (string folder in recent.Where(Directory.Exists))
-            RecentList.Items.Add(RecentItem(folder));
-        RecentList.Visibility = RecentList.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    /// <summary>The folder's name, with its full path in small text below.</summary>
-    static ListViewItem RecentItem(string folder)
-    {
-        var name = new TextBlock { Text = Format.Leaf(folder), TextTrimming = TextTrimming.CharacterEllipsis };
-        var path = new TextBlock
-        {
-            Text = folder,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-            Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            TextWrapping = TextWrapping.NoWrap,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        var item = new ListViewItem { Content = new StackPanel { Children = { name, path } }, Tag = folder, Padding = new Thickness(10, 4, 10, 4) };
-        AutomationProperties.SetName(item, folder);
-        ToolTipService.SetToolTip(item, folder);
-        return item;
+        RecentList.Show(recent);
+        RecentList.Chosen += Choose;
+        var settings = App.Settings;
+        Choices.FillConflicts(ConflictBox, settings.DefaultConflict);
+        VerifyBox.IsChecked = settings.VerifyByDefault;
+        VerifyHelpText.Text = Choices.VerifyHelp;
     }
 
     internal JobOperation Operation { get; }
@@ -71,20 +54,12 @@ public sealed partial class DestinationCard : UserControl
         ErrorText.Visibility = Visibility.Collapsed;
     }
 
-    void OnRecentSelected(object sender, SelectionChangedEventArgs e)
+    void OnBrowseClick(object sender, RoutedEventArgs e)
     {
-        if (RecentList.SelectedItem is ListViewItem { Tag: string folder }) Choose(folder);
-    }
-
-    async void OnBrowseClick(object sender, RoutedEventArgs e)
-    {
-        var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
-        picker.FileTypeFilter.Add("*");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, windowHandle);
-        if (await picker.PickSingleFolderAsync() is { } folder)
+        if (FolderDialog.Pick(windowHandle, multiple: false, "Choose the destination folder") is [var folder])
         {
-            RecentList.SelectedItem = null;
-            Choose(folder.Path);
+            RecentList.ClearChoice();
+            Choose(folder);
         }
     }
 
@@ -92,15 +67,8 @@ public sealed partial class DestinationCard : UserControl
     {
         if (destination is null) return;
         StartButton.IsEnabled = false;
-        var conflict = ConflictBox.SelectedIndex switch
-        {
-            1 => JobConflict.Skip,
-            2 => JobConflict.Overwrite,
-            3 => JobConflict.OverwriteIfOlder,
-            4 => JobConflict.KeepBoth,
-            _ => JobConflict.Ask,
-        };
-        StartClicked?.Invoke(this, new StartJobRequest(Operation, Items, destination, Verify: VerifyBox.IsChecked == true, Conflict: conflict));
+        StartClicked?.Invoke(this, new StartJobRequest(Operation, Items, destination, Verify: VerifyBox.IsChecked == true,
+            Conflict: Choices.SelectedConflict(ConflictBox)));
     }
 
     void OnCancelClick(object sender, RoutedEventArgs e) => Cancelled?.Invoke(this);

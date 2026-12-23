@@ -162,16 +162,7 @@ public sealed partial class JobsPage : Page
     {
         var ids = history.Select(r => r.Id).ToList();
         if (ids.Count == 0) return;
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = $"Remove {Format.Count(ids.Count, "finished job", "finished jobs")} from the list?",
-            Content = "Copied and moved files are not touched. Only the record of the jobs is removed.",
-            PrimaryButtonText = "Remove",
-            CloseButtonText = "Keep",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!await Dialogs.ConfirmRemoveAsync(XamlRoot, ids.Count)) return;
         try
         {
             await window.Agent.RequestAsync<OkResponse>(new RemoveJobsRequest(ids));

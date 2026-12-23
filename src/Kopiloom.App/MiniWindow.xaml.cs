@@ -161,6 +161,7 @@ public sealed partial class MiniWindow : Window
         card.Dismissed += c => { cards.Remove(c.JobId); RemoveCard(c); };
         card.SizeMayHaveChanged += _ => FitToContent();
         card.DashboardClicked += c => App.OpenDashboard(c.JobId);
+        card.ConflictAnswered += (c, item, choice, all) => _ = SendAsync(new ResolveConflictRequest(c.JobId, item, choice, all));
         cards[id] = card;
         Cards.Children.Insert(Math.Min(index, Cards.Children.Count), card);
         return card;

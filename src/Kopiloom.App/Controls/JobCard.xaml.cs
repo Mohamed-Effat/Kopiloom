@@ -17,7 +17,11 @@ public sealed partial class JobCard : UserControl
     {
         JobId = jobId;
         InitializeComponent();
+        Conflicts.Answered += (item, choice, all) => ConflictAnswered?.Invoke(this, item, choice, all);
     }
+
+    /// <summary>The user answered about a file in the way: the file, the answer, and whether it holds for all of them.</summary>
+    public event Action<JobCard, long, JobConflict, bool>? ConflictAnswered;
 
     public long JobId { get; }
 
@@ -42,10 +46,13 @@ public sealed partial class JobCard : UserControl
         bool counting = !s.ScanComplete && !s.IsFinished;
         Bar.IsIndeterminate = counting && s.Status == JobStatus.Running && s.WaitingFor is null;
         Bar.Value = fraction * 100;
-        Bar.ShowPaused = s.Status is JobStatus.Paused or JobStatus.Queued or JobStatus.Interrupted || s.WaitingFor is not null;
+        Bar.ShowPaused = s.Status is JobStatus.Paused or JobStatus.Queued or JobStatus.Interrupted || s.WaitingFor is not null || s.ConflictCount > 0;
         Bar.ShowError = s.Status is JobStatus.PausedDiskFull or JobStatus.DoneWithErrors || s.Error is not null;
         PercentText.Text = counting || s.IsFinished ? "" : $"{fraction * 100:0}%";
         StatusText.Text = Status(s, counting, move);
+        bool hadConflict = Conflicts.Visibility == Visibility.Visible;
+        Conflicts.Show(s.ConflictCount, s.Status == JobStatus.Running ? s.Conflict : null);
+        if (hadConflict != (Conflicts.Visibility == Visibility.Visible)) SizeMayHaveChanged?.Invoke(this);
 
         bool paused = s.Status is JobStatus.Paused or JobStatus.PausedDiskFull or JobStatus.Interrupted;
         PauseButton.Visibility = s.IsFinished ? Visibility.Collapsed : Visibility.Visible;
@@ -77,11 +84,13 @@ public sealed partial class JobCard : UserControl
             JobStatus.Done => $"Done · {Format.Count(s.DoneFiles, "file", "files")} · {Format.Size(s.DoneBytes)}",
             JobStatus.DoneWithErrors => $"Done with {Format.Count(s.FailedItems, "error", "errors")}",
             JobStatus.Cancelled => move ? "Cancelled. Files already moved stay at the destination." : "Cancelled. Files already copied stay at the destination.",
+            JobStatus.Paused when !s.ScanComplete => $"Paused while counting files · {Format.Count(s.TotalFiles, "file", "files")} found so far",
             JobStatus.Paused => "Paused",
             JobStatus.PausedDiskFull => $"Paused: the destination disk is full. About {Format.Size(s.DiskFullNeeds ?? 0)} more is needed.",
             JobStatus.Queued => "Waiting for the job ahead on the same disk",
             JobStatus.Interrupted => "Interrupted; it resumes shortly",
             _ when s.WaitingFor is { } root => $"Waiting for {root}…",
+            _ when s.ConflictCount > 0 => $"Waiting for you: {Format.Count(s.ConflictCount, "file is", "files are")} already there",
             _ when counting => $"Counting files… {Format.Count(s.DoneFiles, "file", "files")} done",
             _ when s.BytesPerSecond > 0 => $"{Format.Size(s.BytesPerSecond)}/s · {Format.Duration(TimeSpan.FromSeconds((s.TotalBytes - s.DoneBytes) / s.BytesPerSecond))} left",
             _ => "Starting…",
