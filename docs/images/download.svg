@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="380" height="76" viewBox="0 0 380 76" role="img" aria-label="Download Kopiloom for Windows">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="380" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1E40AF"/>
+      <stop offset="1" stop-color="#3B82F6"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="379" height="75" rx="14" fill="url(#bg)"/>
+  <g fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M44 20 V44"/>
+    <path d="M34 35 L44 45 L54 35"/>
+    <path d="M30 54 H58"/>
+  </g>
+  <text x="80" y="35" fill="#fff" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="23" font-weight="700">Download Kopiloom</text>
+  <text x="80" y="57" fill="#DBEAFE" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="15">for Windows 10 and 11</text>
+</svg>
