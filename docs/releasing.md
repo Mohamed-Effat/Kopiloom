@@ -78,7 +78,8 @@ release happens only when the owner asks for one.
 
 ## Code signing
 
-Not set up yet. Without it, SmartScreen shows "Windows protected your PC" for both installers until enough people
+Not set up. On 2026-12-23 the owner decided not to get a certificate for now, so leave this alone unless they bring
+it up again. Without it, SmartScreen shows "Windows protected your PC" for both installers until enough people
 have run them. A certificate does not remove that warning at once either: SmartScreen still builds a reputation
 for the publisher, but a signed file builds it faster and keeps it across versions.
 

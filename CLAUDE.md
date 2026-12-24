@@ -80,6 +80,13 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   as UTF-8. Printing it from Python hides this, because the console uses Windows-1252 too; print with `ascii()`.
 - **Window captures for checking the UI:** a capture tool must be per-monitor DPI aware
   (`SetThreadDpiAwarenessContext(-4)`), or Windows hands it a scaled-down window size and the image is clipped.
+- **"Set up now" in Settings writes the real Explorer entries:** the menu entries live under the user's own registry
+  key, which test copies share with the owner's installed Kopiloom. Pressing it in a test copy points the owner's menu
+  at that copy.
+- **Symbolic links from a network share:** Windows on the dev PC follows links that point to another PC (L2R) but not
+  links stored on another PC that point to that PC's own drives (R2L, error 1463). Creating a symbolic link needs admin
+  there, so tests cannot make one. The owner's network share has a real one (a 0-byte link in a Meta/Oculus install)
+  to copy by hand.
 
 ## Rules
 

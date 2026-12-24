@@ -39,4 +39,5 @@
   taking the README screenshots; not looked into yet.
 - **The 16 px icon is soft.** It is readable but blurry. A simpler drawing for 24 px and under (thicker strokes, no
   gaps at the crossings) would make it crisper.
-- **Code signing** is still not set up, so SmartScreen warns about an unknown publisher. See docs/releasing.md.
+- **Code signing** is not set up, so SmartScreen warns about an unknown publisher. The owner decided on 2026-12-23
+  not to get a certificate for now. See docs/releasing.md.
