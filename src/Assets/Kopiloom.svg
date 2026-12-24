@@ -1,0 +1,12 @@
+﻿<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs><linearGradient id="plate" gradientUnits="userSpaceOnUse" x1="4" y1="4" x2="60" y2="60"><stop offset="0" stop-color="#1E40AF"/><stop offset="1" stop-color="#3B82F6"/></linearGradient></defs>
+<rect x="2" y="2" width="60" height="60" rx="14" fill="url(#plate)"/>
+<path d="M9 24 C 16.2 24, 19.8 40, 27 40 C 34.2 40, 37.8 24, 45 24 L 48 24" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+<path d="M9 40 C 16.2 40, 19.8 24, 27 24 C 34.2 24, 37.8 40, 45 40 L 48 40" fill="none" stroke="#BFDBFE" stroke-width="5" stroke-linecap="round"/>
+<path d="M14.702 27.456 C 16.978 30.144, 19.022 33.856, 21.298 36.544" fill="none" stroke="url(#plate)" stroke-width="10"/>
+<path d="M12.946 25.664 C 16.574 28.736, 19.426 35.264, 23.054 38.336" fill="none" stroke="#fff" stroke-width="5"/>
+<path d="M32.702 27.456 C 34.978 30.144, 37.022 33.856, 39.298 36.544" fill="none" stroke="url(#plate)" stroke-width="10"/>
+<path d="M30.946 25.664 C 34.574 28.736, 37.426 35.264, 41.054 38.336" fill="none" stroke="#BFDBFE" stroke-width="5"/>
+<path d="M47 18 L56 24 L47 30 Z" fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M47 34 L56 40 L47 46 Z" fill="#BFDBFE" stroke="#BFDBFE" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

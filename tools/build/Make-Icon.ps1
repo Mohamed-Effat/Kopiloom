@@ -2,6 +2,7 @@
 .SYNOPSIS
     Draws the Kopiloom icon (two braided strands, the original and its copy, each ending in an arrow)
     and writes src\Assets\Kopiloom.ico with 16 to 256 px images, plus a 256 px PNG next to it.
+    src\Assets\Kopiloom.svg is the same drawing as an SVG; a change to one belongs in the other.
 #>
 param([string]$Output = (Join-Path $PSScriptRoot '..\..\src\Assets'))
 
@@ -81,18 +82,42 @@ function New-IconBitmap([int]$size) {
     return $bmp
 }
 
+# A classic icon image: BITMAPINFOHEADER with double height, 32-bit BGRA rows bottom-up, then an all-zero AND mask
+# (the alpha channel carries the transparency). .NET's System.Drawing.Icon misreads small PNG entries, so only
+# the 256 px image is stored as PNG.
+function Get-DibBytes([System.Drawing.Bitmap]$bmp) {
+    $s = $bmp.Width
+    $ms = New-Object System.IO.MemoryStream
+    $w = New-Object System.IO.BinaryWriter $ms
+    $maskRow = [int]([Math]::Ceiling($s / 32.0) * 4)
+    $w.Write([uint32]40); $w.Write([int32]$s); $w.Write([int32]($s * 2)); $w.Write([uint16]1); $w.Write([uint16]32)
+    $w.Write([uint32]0); $w.Write([uint32]($s * $s * 4 + $maskRow * $s)); $w.Write([int32]0); $w.Write([int32]0)
+    $w.Write([uint32]0); $w.Write([uint32]0)
+    $data = $bmp.LockBits((New-Object System.Drawing.Rectangle 0, 0, $s, $s), 'ReadOnly', ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb))
+    $px = New-Object byte[] ($data.Stride * $s)
+    [Runtime.InteropServices.Marshal]::Copy($data.Scan0, $px, 0, $px.Length)
+    $bmp.UnlockBits($data)
+    for ($y = $s - 1; $y -ge 0; $y--) { $w.Write($px, $y * $data.Stride, $s * 4) }
+    $w.Write((New-Object byte[] ($maskRow * $s)))
+    $w.Flush()
+    , $ms.ToArray()
+}
+
 New-Item -ItemType Directory -Force $Output | Out-Null
 $sizes = 16, 20, 24, 32, 40, 48, 64, 96, 128, 256
 $images = foreach ($s in $sizes) {
     $bmp = New-IconBitmap $s
-    $ms = New-Object System.IO.MemoryStream
-    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-    if ($s -eq 256) { $bmp.Save((Join-Path $Output 'Kopiloom.png'), [System.Drawing.Imaging.ImageFormat]::Png) }
+    if ($s -eq 256) {
+        $ms = New-Object System.IO.MemoryStream
+        $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Save((Join-Path $Output 'Kopiloom.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+        , $ms.ToArray()
+    }
+    else { Get-DibBytes $bmp }
     $bmp.Dispose()
-    , $ms.ToArray()
 }
 
-# ICO file: a 6-byte header, a 16-byte entry per image, then the images (PNG-compressed, allowed since Windows Vista).
+# ICO file: a 6-byte header, a 16-byte entry per image, then the images.
 $out = New-Object System.IO.MemoryStream
 $bw = New-Object System.IO.BinaryWriter $out
 $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
