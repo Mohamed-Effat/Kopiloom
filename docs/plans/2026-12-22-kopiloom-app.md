@@ -389,7 +389,8 @@ Detailed in [2026-12-22-milestone-6-installer.md](2026-12-22-milestone-6-install
 - [x] Velopack entry point and hooks (Explorer entries the settings allow, logon entry, stop agent)
 - [x] Updater and the About page; pausing jobs for an update and resuming them after it
 - [x] Release.ps1, release workflow, releasing.md
-- [ ] When the build is finished: make the repo public, then the first release
+- [x] When the build is finished: make the repo public, then the first release (0.2.0, 2026-12-24; see
+  [2026-12-24-icon-readme-release.md](2026-12-24-icon-readme-release.md))
 
 ### Later
 

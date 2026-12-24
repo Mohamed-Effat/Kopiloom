@@ -24,7 +24,8 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
   it: publish to another folder rather than stopping it.
 - `tools\release\Release.ps1 -Version X.Y.Z` builds `releases\Kopiloom-win-Setup.exe` with Velopack (`vpk`
   1.2.161). Publishing a release happens only in the GitHub workflow, only when the owner asks. See
-  docs/releasing.md.
+  docs/releasing.md. 0.2.0 (tag `v0.2.0`) is the first published release; each new one needs a higher version and
+  its notes in `docs/release-notes/<version>.md`.
 - `kopi.exe` keeps its journal in `%AppData%\Kopiloom\journal.db`. Set `KOPILOOM_JOURNAL` to another
   path for manual tests so they do not mix with real jobs.
 - `tests\Kopiloom.Bench` (`kopiloom-bench.exe`) times robocopy or Kopiloom on one tree and checks the copy.
@@ -50,7 +51,11 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
 - `src\Kopiloom.Setup` - NativeAOT `KopiloomSetup.exe`, the installer with the options window. `Release.ps1` appends
   Velopack's `Kopiloom-win-Setup.exe` to it to make `Kopiloom-Setup.exe`. Never run it to install on the dev PC: the
   owner's own Kopiloom is installed there, and it would be updated.
-- `src\Assets` - the icon, drawn by `tools\build\Make-Icon.ps1`; every exe embeds it.
+- `src\Assets` - the icon, drawn by `tools\build\Make-Icon.ps1`; every exe embeds it. `Kopiloom.svg` is the same
+  drawing: change both together. On the dev PC, the `app-icon` skill has the drawing rules and the check tools.
+- `docs\images` - the README's screenshots and download button; [docs/screenshots.md](docs/screenshots.md) says how
+  to take the screenshots again without showing personal paths.
+- `docs\plans` - the design and one file per round of work; the newest file lists the open items.
 - `src\app.manifest` - shared by every exe; turns on long paths.
 - `prototype\Copy-Resumable.ps1` - the robocopy script the app grew out of.
 
