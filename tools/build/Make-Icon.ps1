@@ -1,56 +1,83 @@
 <#
 .SYNOPSIS
-    Draws the Kopiloom icon (three woven threads, the middle one ending in an arrow) and writes
-    src\Assets\Kopiloom.ico with 16 to 256 px images, plus a 256 px PNG next to it.
+    Draws the Kopiloom icon (two braided strands, the original and its copy, each ending in an arrow)
+    and writes src\Assets\Kopiloom.ico with 16 to 256 px images, plus a 256 px PNG next to it.
 #>
 param([string]$Output = (Join-Path $PSScriptRoot '..\..\src\Assets'))
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
+function New-Point([double]$x, [double]$y) { New-Object System.Drawing.PointF ([single]$x), ([single]$y) }
+
+function New-Bezier([double[]]$c) {
+    $p = New-Object System.Drawing.Drawing2D.GraphicsPath
+    for ($i = 0; $i + 7 -lt $c.Count; $i += 6) {
+        $p.AddBezier((New-Point $c[$i] $c[$i + 1]), (New-Point $c[$i + 2] $c[$i + 3]),
+            (New-Point $c[$i + 4] $c[$i + 5]), (New-Point $c[$i + 6] $c[$i + 7]))
+    }
+    $p
+}
+
+function New-Pen($brushOrColor, [single]$width, [bool]$round) {
+    $pen = New-Object System.Drawing.Pen $brushOrColor, $width
+    if ($round) { $pen.StartCap = 'Round'; $pen.EndCap = 'Round'; $pen.LineJoin = 'Round' }
+    $pen
+}
+
+# The design is laid out on a 64-unit grid. Each size is drawn at 4x and scaled down,
+# which gives smoother curves than GDI+ antialiasing alone.
 function New-IconBitmap([int]$size) {
-    $bmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $big = $size * 4
+    $src = New-Object System.Drawing.Bitmap $big, $big, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+    $g = [System.Drawing.Graphics]::FromImage($src)
     $g.SmoothingMode = 'AntiAlias'
     $g.PixelOffsetMode = 'HighQuality'
+    $g.ScaleTransform([single]($big / 64), [single]($big / 64))
 
-    $r = [single]($size * 0.22)
-    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-    $d = 2 * $r
-    $m = [single]($size - 1)
-    $path.AddArc(0, 0, $d, $d, 180, 90); $path.AddArc($m - $d, 0, $d, $d, 270, 90)
-    $path.AddArc($m - $d, $m - $d, $d, $d, 0, 90); $path.AddArc(0, $m - $d, $d, $d, 90, 90); $path.CloseFigure()
-    $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.PointF 0, 0), (New-Object System.Drawing.PointF $size, $size),
-        ([System.Drawing.Color]::FromArgb(255, 79, 70, 229)), ([System.Drawing.Color]::FromArgb(255, 6, 182, 212))
-    $g.FillPath($bg, $path)
+    $blue = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Point 4 4), (New-Point 60 60),
+        ([System.Drawing.Color]::FromArgb(255, 30, 64, 175)), ([System.Drawing.Color]::FromArgb(255, 59, 130, 246))
+    $white = [System.Drawing.Color]::White
+    $light = [System.Drawing.Color]::FromArgb(255, 191, 219, 254)
 
-    $w = [single][math]::Max(1.5, $size * 0.085)
-    $white = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), $w
-    $white.StartCap = 'Round'; $white.EndCap = 'Round'
-    $soft = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(200, 255, 255, 255)), $w
-    $soft.StartCap = 'Round'; $soft.EndCap = 'Round'
-    $gap = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 56, 120, 222)), ($w * 1.9)
+    $plate = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $plate.AddArc(2, 2, 28, 28, 180, 90); $plate.AddArc(34, 2, 28, 28, 270, 90)
+    $plate.AddArc(34, 34, 28, 28, 0, 90); $plate.AddArc(2, 34, 28, 28, 90, 90); $plate.CloseFigure()
+    $g.FillPath($blue, $plate)
 
-    $x0 = $size * 0.20; $x1 = $size * 0.66; $vx = $size * 0.43
-    $ys = @(($size * 0.32), ($size * 0.50), ($size * 0.68))
+    $top = New-Bezier 9, 24, 16.2, 24, 19.8, 40, 27, 40, 34.2, 40, 37.8, 24, 45, 24
+    $top.AddLine(45, 24, 48, 24)
+    $bottom = New-Bezier 9, 40, 16.2, 40, 19.8, 24, 27, 24, 34.2, 24, 37.8, 40, 45, 40
+    $bottom.AddLine(45, 40, 48, 40)
+    $g.DrawPath((New-Pen $white 5 $true), $top)
+    $g.DrawPath((New-Pen $light 5 $true), $bottom)
 
-    if ($size -ge 32) {
-        # The upright thread passes over the top and bottom threads and under the middle one.
-        $g.DrawLine($soft, $vx, $size * 0.22, $vx, $size * 0.78)
-        $g.DrawLine($gap, $vx - $w * 1.4, $ys[1], $vx + $w * 1.4, $ys[1])
+    # Each crossing redraws the strand on top along the exact sub-curve (t 0.2 to 0.8 of that segment),
+    # over a wider cut in the plate's gradient (t 0.3 to 0.7) that opens a gap in the strand below.
+    # The white strand is on top at the left crossing, the light one at the right.
+    $g.DrawPath((New-Pen $blue 10 $false), (New-Bezier 14.702, 27.456, 16.978, 30.144, 19.022, 33.856, 21.298, 36.544))
+    $g.DrawPath((New-Pen $white 5 $false), (New-Bezier 12.946, 25.664, 16.574, 28.736, 19.426, 35.264, 23.054, 38.336))
+    $g.DrawPath((New-Pen $blue 10 $false), (New-Bezier 32.702, 27.456, 34.978, 30.144, 37.022, 33.856, 39.298, 36.544))
+    $g.DrawPath((New-Pen $light 5 $false), (New-Bezier 30.946, 25.664, 34.574, 28.736, 37.426, 35.264, 41.054, 38.336))
+
+    foreach ($head in @(@(18, $white), @(34, $light))) {
+        $y = [double]$head[0]
+        $tri = [System.Drawing.PointF[]]@((New-Point 47 $y), (New-Point 56 ($y + 6)), (New-Point 47 ($y + 12)))
+        $g.FillPolygon((New-Object System.Drawing.SolidBrush $head[1]), $tri)
+        $g.DrawPolygon((New-Pen $head[1] 1.5 $true), $tri)
     }
-    foreach ($i in 0, 2) {
-        $g.DrawLine($white, $x0, $ys[$i], $x1, $ys[$i])
-        if ($size -ge 32) { $g.DrawLine($soft, $vx, $ys[$i] - $w * 0.9, $vx, $ys[$i] + $w * 0.9) }
-    }
-    $g.DrawLine($white, $x0, $ys[1], $size * 0.70, $ys[1])
-    $tip = [System.Drawing.PointF[]]@(
-        (New-Object System.Drawing.PointF ($size * 0.84), $ys[1]),
-        (New-Object System.Drawing.PointF ($size * 0.66), ($ys[1] - $size * 0.13)),
-        (New-Object System.Drawing.PointF ($size * 0.66), ($ys[1] + $size * 0.13)))
-    $g.FillPolygon([System.Drawing.Brushes]::White, $tip)
-
     $g.Dispose()
+
+    $bmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.InterpolationMode = 'HighQualityBicubic'
+    $g.PixelOffsetMode = 'HighQuality'
+    $g.CompositingQuality = 'HighQuality'
+    $attr = New-Object System.Drawing.Imaging.ImageAttributes
+    $attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+    $g.DrawImage($src, (New-Object System.Drawing.Rectangle 0, 0, $size, $size), 0, 0, $big, $big, 'Pixel', $attr)
+    $g.Dispose()
+    $src.Dispose()
     return $bmp
 }
 

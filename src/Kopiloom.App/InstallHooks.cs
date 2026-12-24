@@ -11,6 +11,7 @@ static class InstallHooks
     {
         ExplorerMenu.Apply(KopiloomSettings.Load(), AgentProcess.ExePath);
         AgentProcess.SetAutostart(true);
+        RefreshShellIcons();
     }
 
     /// <remarks>Shortcuts are kept to the settings when the app starts (<see cref="Shortcuts.Apply"/>), because Setup
@@ -21,7 +22,15 @@ static class InstallHooks
     {
         ExplorerMenu.Apply(KopiloomSettings.Load(), AgentProcess.ExePath);
         if (AgentProcess.AutostartEnabled) AgentProcess.SetAutostart(true);
+        RefreshShellIcons();
     }
+
+    /// <summary>Tells Explorer to reload the icons it has cached.</summary>
+    /// <remarks>The shortcuts, the Settings &gt; Apps entry and the Explorer menu all take their icon from
+    /// <c>current\Kopiloom.exe</c> or <c>current\Kopiloom.Agent.exe</c>, paths that stay the same across versions.
+    /// Explorer caches icons by path, so without this it keeps showing an earlier version's icon.</remarks>
+    static void RefreshShellIcons() =>
+        NativeMethods.SHChangeNotify(NativeMethods.SHCNE_ASSOCCHANGED, NativeMethods.SHCNF_IDLIST, 0, 0);
 
     /// <summary>Stops the agent, whose files the update replaces, leaving running jobs to resume after it.</summary>
     public static void BeforeUpdate() => StopAgent(keepJobsActive: true);
