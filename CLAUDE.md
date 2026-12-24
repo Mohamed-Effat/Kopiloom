@@ -79,6 +79,7 @@ milestones are in docs/plans/2026-12-22-kopiloom-app.md; read it before changing
 ## Rules
 
 - Commit with the repo's local git identity (personal Gmail), never the global one (company email).
-- The GitHub repo `Mohamed-Effat/Kopiloom` stays private until the build is finished.
+- The GitHub repo `Mohamed-Effat/Kopiloom` is public: installed copies update from its releases, which only works
+  for a public repo. Everything pushed is visible to anyone.
 - `D:\Games\SteamLibrary` is a live Steam library and `\\Neo-PC\Games5\SteamLibrary` holds the
   user's games: never use either for tests or benchmarks.
